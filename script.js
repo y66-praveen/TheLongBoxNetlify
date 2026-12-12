@@ -1107,7 +1107,7 @@ function matchesFilters(i, state) {
   }
   if (state.writer !== "all" && state.writer) {
     const enr = enrichmentFor(i);
-    if (!enr || !enr.w || !enr.w.toLowerCase().includes(state.writer.trim().toLowerCase())) return false;
+    if (!enr || !splitWriters(enr.w).some(name => name.toLowerCase() === state.writer.trim().toLowerCase())) return false;
   }
   return true;
 }
@@ -2405,7 +2405,7 @@ function creatorIndex(items) {
       if (!last || last.series !== it.series || last.i !== it.i) list.push(it);
     });
   });
-  const names = [...byName.keys()].sort((a, b) => a.localeCompare(b));
+  const names = [...byName.keys()].sort();
   const used = new Set();
   const list = names.map(name => {
     let slug = creatorSlug(name);
@@ -2441,7 +2441,12 @@ function renderCreators(token) {
         <h1 class="page-title">Every credited writer</h1>
         <p class="page-lede">${list.length.toLocaleString("en-US")} writers, split from the writer field on ${items.length.toLocaleString("en-US")} issues. Co-writer credits are counted for each name.</p>
       </header>
-      <div class="creator-list">
+      <div class="directory-filter">
+        <label for="creatorFilter">Filter writers</label>
+        <input id="creatorFilter" type="search" placeholder="Find a writer" autocomplete="off" aria-controls="creatorResults">
+        <span id="creatorFilterCount" role="status" aria-live="polite">${list.length.toLocaleString("en-US")} writers</span>
+      </div>
+      <div class="creator-list" id="creatorResults">
         ${sorted.map((entry, i) => `<a class="creator-row" href="/creator/${entry.slug}" data-link>
           <span class="creator-rank">${String(i + 1).padStart(3, "0")}</span>
           <span class="creator-name">${esc(entry.name)}</span>
@@ -2449,6 +2454,18 @@ function renderCreators(token) {
         </a>`).join("")}
       </div>
     `;
+    const filter = document.getElementById("creatorFilter");
+    const rows = [...document.querySelectorAll(".creator-row")];
+    filter.addEventListener("input", () => {
+      const query = filter.value.trim().toLowerCase();
+      let visible = 0;
+      rows.forEach((row, i) => {
+        const show = sorted[i].name.toLowerCase().includes(query);
+        row.hidden = !show;
+        if (show) visible++;
+      });
+      document.getElementById("creatorFilterCount").textContent = `${visible.toLocaleString("en-US")} writers`;
+    });
   });
 }
 function renderCreator(slug, token) {
@@ -2476,7 +2493,7 @@ function renderCreator(slug, token) {
       <header class="page-head">
         <p class="page-kicker">Creator &middot; writer</p>
         <h1 class="page-title">${esc(entry.name)}</h1>
-        <p class="page-lede">${issues.length.toLocaleString("en-US")} issues across ${groups.size} series, ${first.d} to ${last.d}.</p>
+        <p class="page-lede">${issues.length.toLocaleString("en-US")} issues across ${groups.size} series, ${first.y}&ndash;${last.y}.</p>
         <div class="creator-actions">
           <a class="ghost-btn" href="${filterHref}" data-link>Open in full reading order</a>
           <button class="ghost-btn" id="addCreatorList" type="button">Add all to a list</button>
@@ -2523,8 +2540,14 @@ function eventIndex(items) {
     });
   });
   const list = [...map.values()];
-  list.forEach(entry => entry.items.sort(byCoverDate));
-  const names = list.map(e => e.name).sort((a, b) => a.localeCompare(b));
+  list.forEach(entry => {
+    entry.items.sort(byCoverDate);
+    entry.main.sort(byCoverDate);
+    entry.tie.sort(byCoverDate);
+    const mainKeys = new Set(entry.main.map(it => it.series + "#" + it.i));
+    entry.tie = entry.tie.filter(it => !mainKeys.has(it.series + "#" + it.i));
+  });
+  const names = list.map(e => e.name).sort();
   const used = new Set();
   const bySlug = new Map();
   names.forEach(name => {
