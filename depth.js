@@ -1,126 +1,124 @@
 // ===========================================================================
-// depth.js — purely decorative visual-depth layer for The Long Box.
+// depth.js — motion layer for The Long Box.
 //
-// This file never calls into, imports from, or is called by script.js/seo.js.
-// It only reads the DOM that script.js has already rendered and layers on:
-//   - a slow background parallax (via a CSS custom property; the idle drift
-//     itself is a pure-CSS keyframe animation, not driven by JS)
-//   - a scroll-reveal fade/rise for cards and panels
-//   - a short fade+rise on #pageArea whenever script.js swaps in a new route,
-//     so navigation reads as a transition rather than a hard cut
+// Decorative only. It never calls into script.js and nothing depends on it:
+// delete this file and its <script> tag and the site still works, just flat.
 //
-// Card hover lift/shadow effects are plain CSS (see style.css) and need no
-// JS at all -- an earlier cursor-tracked tilt/glare version lived here and
-// looked rough in practice, so it's been removed in favor of that simpler,
-// reliably-smooth approach.
+// What it adds:
+//   1. A staggered "sheet settle" reveal for cards, rows and panels as they
+//      enter the viewport (opacity + 12px rise, 14ms stagger, capped).
+//   2. A short wipe on #pageArea whenever the router swaps in a new view.
+//   3. A hairline reading-progress rule pinned under the header.
 //
-// It is safe to delete this file and its <script> tag entirely: nothing
-// else on the site depends on it, and every effect it adds degrades to the
-// site's normal flat-but-functional appearance without it.
+// All of it is skipped when the user asks for reduced motion.
 // ===========================================================================
 (function () {
   "use strict";
 
   var reduceMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-  var root = document.documentElement;
+  var REVEAL = ".series-row, .index-row, .issue-card, .era-band, .year-chip, .hero, .toolbar, .about-box, .section-title, .timeline-strip";
+  var STAGGER_MS = 14;
+  var STAGGER_CAP = 9;
 
   // ---------------------------------------------------------------------
-  // 1. Slow background parallax offset, fed into the CSS keyframe drift.
-  //    Throttled to one write per frame.
+  // 1. Staggered reveal
   // ---------------------------------------------------------------------
-  if (!reduceMotion) {
-    var ticking = false;
-    var onScroll = function () {
-      if (ticking) return;
-      ticking = true;
-      requestAnimationFrame(function () {
-        var y = window.scrollY || window.pageYOffset || 0;
-        root.style.setProperty("--scroll-parallax", (y * 0.035).toFixed(2) + "px");
-        ticking = false;
-      });
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
-  }
-
-  // ---------------------------------------------------------------------
-  // 2. Scroll reveal: cards/panels fade + rise into place once visible.
-  // ---------------------------------------------------------------------
-  var REVEAL_SELECTOR = ".spine-card, .browse-card, .issue-card, .stat-block, .explore-hero, .toolbar, .about-box";
-  var revealCounter = 0;
   var io = null;
+  var counter = 0;
 
   if (!reduceMotion && "IntersectionObserver" in window) {
     io = new IntersectionObserver(function (entries) {
       entries.forEach(function (entry) {
-        if (entry.isIntersecting) {
-          entry.target.classList.add("in-view");
-          io.unobserve(entry.target);
-        }
+        if (!entry.isIntersecting) return;
+        entry.target.classList.add("r-in");
+        io.unobserve(entry.target);
       });
-    }, { threshold: 0.08, rootMargin: "0px 0px -40px 0px" });
+    }, { threshold: 0.06, rootMargin: "0px 0px -30px 0px" });
   }
 
-  function prepareReveal(el) {
-    if (el.__depthRevealBound) return;
-    el.__depthRevealBound = true;
-    if (!io) return; // reduced motion or unsupported: leave fully visible
-    el.classList.add("reveal-init");
-    el.style.transitionDelay = (Math.min(revealCounter % 10, 10) * 30) + "ms";
-    revealCounter++;
-    // Wait two frames so the browser has actually painted the hidden
-    // (opacity:0) state before we start observing -- otherwise elements
-    // already in the viewport (e.g. above-the-fold content on load) get
-    // marked in-view before that first paint happens, and the reveal
-    // never becomes visible at all.
+  function prepare(el) {
+    if (el.__revealBound) return;
+    el.__revealBound = true;
+    if (!io) return;
+    el.classList.add("r-init");
+    el.style.setProperty("--r-delay", (Math.min(counter % STAGGER_CAP, STAGGER_CAP) * STAGGER_MS) + "ms");
+    counter++;
+    // Two frames so the hidden state paints before observation starts.
     requestAnimationFrame(function () {
-      requestAnimationFrame(function () {
-        io.observe(el);
-      });
+      requestAnimationFrame(function () { io.observe(el); });
     });
   }
 
-  // ---------------------------------------------------------------------
-  // 3. Page-enter transition: whenever script.js replaces #pageArea's
-  //    content wholesale for a new route, restart a short fade+rise on
-  //    the container itself so navigation doesn't feel like a hard cut.
-  // ---------------------------------------------------------------------
-  function replayPageEnter(pageArea) {
-    if (reduceMotion) return;
-    pageArea.classList.remove("page-enter");
-    // Force a reflow so removing/re-adding the class actually restarts
-    // the CSS animation instead of being a no-op.
-    void pageArea.offsetWidth;
-    pageArea.classList.add("page-enter");
+  function wire(node) {
+    if (node.nodeType !== 1) return;
+    if (node.matches && node.matches(REVEAL)) prepare(node);
+    if (!node.querySelectorAll) return;
+    var found = node.querySelectorAll(REVEAL);
+    for (var i = 0; i < found.length; i++) prepare(found[i]);
   }
 
   // ---------------------------------------------------------------------
-  // 4. Watch #pageArea for content script.js renders/re-renders, and wire
-  //    up any matching new elements. Read-only observation -- never
-  //    mutates anything script.js manages.
+  // 2. View wipe on route change
   // ---------------------------------------------------------------------
-  function wireUp(node) {
-    if (node.nodeType !== 1) return;
-    if (node.matches && node.matches(REVEAL_SELECTOR)) prepareReveal(node);
-    var revealMatches = node.querySelectorAll ? node.querySelectorAll(REVEAL_SELECTOR) : [];
-    for (var j = 0; j < revealMatches.length; j++) prepareReveal(revealMatches[j]);
+  function replayWipe(pageArea) {
+    if (reduceMotion) return;
+    pageArea.classList.remove("view-wipe");
+    void pageArea.offsetWidth; // restart the animation
+    pageArea.classList.add("view-wipe");
+  }
+
+  // ---------------------------------------------------------------------
+  // 3. Reading-progress hairline
+  // ---------------------------------------------------------------------
+  var rail = null;
+  function ensureRail() {
+    if (rail || reduceMotion) return rail;
+    rail = document.createElement("div");
+    rail.setAttribute("aria-hidden", "true");
+    rail.style.cssText = [
+      "position:fixed", "top:0", "left:0", "height:2px", "width:0%",
+      "background:var(--accent)", "z-index:120", "pointer-events:none",
+      "transition:width .12s linear", "opacity:.85"
+    ].join(";");
+    document.body.appendChild(rail);
+    return rail;
   }
 
   function init() {
     var pageArea = document.getElementById("pageArea");
     if (!pageArea) return;
 
-    wireUp(pageArea);
+    wire(pageArea);
 
     var observer = new MutationObserver(function (mutations) {
-      var pageAreaSwapped = false;
+      var swapped = false;
       for (var m = 0; m < mutations.length; m++) {
-        if (mutations[m].target === pageArea) pageAreaSwapped = true;
+        if (mutations[m].target === pageArea) swapped = true;
         var added = mutations[m].addedNodes;
-        for (var n = 0; n < added.length; n++) wireUp(added[n]);
+        for (var n = 0; n < added.length; n++) wire(added[n]);
       }
-      if (pageAreaSwapped) replayPageEnter(pageArea);
+      if (swapped) {
+        counter = 0;
+        replayWipe(pageArea);
+      }
     });
     observer.observe(pageArea, { childList: true, subtree: true });
+
+    if (!reduceMotion) {
+      ensureRail();
+      var ticking = false;
+      window.addEventListener("scroll", function () {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(function () {
+          var doc = document.documentElement;
+          var max = doc.scrollHeight - window.innerHeight;
+          var pct = max > 0 ? (window.scrollY / max) * 100 : 0;
+          if (rail) rail.style.width = pct.toFixed(2) + "%";
+          ticking = false;
+        });
+      }, { passive: true });
+    }
   }
 
   if (document.readyState === "loading") {

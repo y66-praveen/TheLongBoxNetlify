@@ -229,6 +229,19 @@ const WRITER_RUNS = {
   ],
 };
 
+// ---------------------------------------------------------------------
+// Merge the writer and summary columns that ship inside the archive
+// workbooks (enrichment-sheets.js, loaded before this file). Hand-written
+// entries above always win, so nothing curated here is overwritten.
+// ---------------------------------------------------------------------
+if (typeof ENRICHMENT_SHEETS !== "undefined") {
+  for (const key in ENRICHMENT_SHEETS) {
+    if (!Object.prototype.hasOwnProperty.call(ENRICHMENT, key)) {
+      ENRICHMENT[key] = ENRICHMENT_SHEETS[key];
+    }
+  }
+}
+
 function lookupWriterRun(series, issueNum) {
   const runs = WRITER_RUNS[series];
   if (!runs) return null;

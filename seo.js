@@ -3,7 +3,7 @@
 //
 // Deliberately kept separate from script.js's routing/filtering/rendering
 // logic. This file only reads the current URL (already the single source
-// of truth for app state) and the existing DATA/ENRICHMENT globals, then
+// of truth for app state), the loaded issue rows and the ENRICHMENT global, then
 // writes to <head> meta/link/JSON-LD tags. It never touches routing,
 // filtering, search, or rendering -- script.js calls into this module's
 // one entry point (applySEO) from its existing setSEO() function, so no
@@ -19,7 +19,7 @@ const SEO_CONFIG = {
   siteName: "The Long Box",
   baseUrl: "https://thelongboxgo.netlify.app",
   defaultTitle: "The Long Box — Complete Marvel Comics Reading Order Guide",
-  defaultDescription: "The Long Box is a free, publication-order comic book reading guide. Currently covering Marvel's Earth-616 — every issue of every series from Fantastic Four #1 (1961) through Secret Wars (1985) — with more universes and eras planned.",
+  defaultDescription: "The Long Box is a free, publication-order comic book reading guide. Currently covering Marvel's Earth-616 — every issue of every series from Fantastic Four #1 (1961) through 2026 — with more universes and eras planned.",
   defaultImage: "/social-preview.png",
   language: "en-US",
   publisher: "The LongBox"
@@ -199,8 +199,11 @@ function renderArticleSchema(path) {
   const info = parseIssuePath(path);
   if (!info) { removeJsonLd("jsonld-article"); return; }
 
-  const items = (typeof DATA !== "undefined") ? DATA[info.seriesName] : null;
-  const item = items ? items.find(it => it.i === info.issueNum) : null;
+  // Issue rows live behind LongBoxData.getIssues(); script.js keeps a lookup
+  // of every row it has already loaded, so no extra fetch happens here.
+  const item = (typeof findLoadedIssue === "function")
+    ? findLoadedIssue(info.seriesName, info.issueNum)
+    : null;
   if (!item) { removeJsonLd("jsonld-article"); return; } // graceful fallback: no match, no schema
 
   const enr = (typeof getEnrichment === "function") ? getEnrichment(info.seriesName, info.issueNum) : null;
@@ -217,8 +220,10 @@ function renderArticleSchema(path) {
     inLanguage: SEO_CONFIG.language,
     image: origin + SEO_CONFIG.defaultImage,
   };
-  if (enr && enr.s) article.description = enr.s;
-  if (enr && enr.w) article.author = { "@type": "Person", name: enr.w };
+  const summary = item.s || (enr && enr.s) || "";
+  const writer = item.w || (enr && enr.w) || "";
+  if (summary) article.description = summary;
+  if (writer) article.author = { "@type": "Person", name: writer };
   if (item.y) article.datePublished = item.m ? `${item.y}-${String(item.m).padStart(2, "0")}` : String(item.y);
   if (item.sy) article.dateCreated = String(item.sy);
 
