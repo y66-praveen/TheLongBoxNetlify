@@ -41,8 +41,25 @@ const LongBoxSEO = (function () {
     if (el) el.remove();
   }
 
+  // Netlify serves page routes with a trailing slash (Pretty URLs), so
+  // canonical and structured-data URLs use that same form. Issue deep links
+  // (/series/<slug>/<issue>, /all/<slug>/<issue>) are rewritten in place and
+  // shared lists (/list/<id>) are noindex, so those keep their plain path.
+  function publicPath(path) {
+    const p = String(path || "/").split("?")[0].split("#")[0] || "/";
+    if (p === "/" || p.endsWith("/")) return p;
+    const segs = p.split("/").filter(Boolean);
+    if (segs.length >= 2 && (segs[0] === "series" || segs[0] === "all" || segs[0] === "list" || segs[0] === "creator" || segs[0] === "event")) {
+      if (segs[0] === "series" && segs.length === 2) return p + "/";
+      if (segs[0] === "creator" && segs.length === 2) return p + "/";
+      if (segs[0] === "event" && segs.length === 2) return p + "/";
+      return p;
+    }
+    return p + "/";
+  }
+
   function absolute(path) {
-    return ORIGIN + (path || "/");
+    return ORIGIN + publicPath(path);
   }
 
   function breadcrumbs(crumbs) {
