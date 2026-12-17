@@ -1,0 +1,7 @@
+# Build output and local tooling
+dist/
+.netlify/
+.freebuff/
+.sitemap.prev.xml
+*.log
+node_modules/

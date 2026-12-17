@@ -1,0 +1,386 @@
+#!/usr/bin/env node
+// The Long Box — static build helper.
+//
+// What it does (no dependencies, reads the data files, never changes them):
+//   1. Writes /meta.js — a tiny derived summary (issue counts per year and
+//      decade) so the home page needs no era file on first load.
+//   2. Writes /sitemap.xml from the manifest and the same creator/event slug
+//      logic the app uses. Every URL is checked before it is written.
+//   3. With --dist: copies the static site into /dist and writes a small HTML
+//      shell per indexable route with its own title, description, canonical,
+//      Open Graph and JSON-LD. Link preview bots see the right head without
+//      running JavaScript. The app itself boots from the same shell.
+//
+// Usage: node tools/build-routes.mjs [--dist]
+
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ORIGIN = "https://thelongboxgo.netlify.app";
+const DIST = path.join(ROOT, "dist");
+const WANT_DIST = process.argv.includes("--dist");
+
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const manifest = JSON.parse(read("data/index.json"));
+
+// ---------------------------------------------------------------------------
+// Load every issue row once (read-only).
+// ---------------------------------------------------------------------------
+const issues = [];
+for (const bucket of manifest.buckets) {
+  const payload = JSON.parse(read("data/" + bucket.file));
+  (payload.issues || []).forEach((it) => {
+    issues.push({
+      series: it.series, i: String(it.i), d: it.d, y: it.y, m: it.m,
+      sy: it.sy || "", imp: it.imp || "", tags: it.tags || "", v: it.v || "",
+      w: it.w || "", s: it.sum || it.s || "",
+    });
+  });
+}
+if (issues.length !== manifest.issueCount) {
+  throw new Error(`Issue count mismatch: data has ${issues.length}, manifest says ${manifest.issueCount}`);
+}
+
+// ---------------------------------------------------------------------------
+// Enrichment (writer fallback), same rules as the app.
+// ---------------------------------------------------------------------------
+const ctx = {};
+vm.createContext(ctx);
+vm.runInContext(read("enrichment.js") + "; this.__E = ENRICHMENT; this.__R = WRITER_RUNS;", ctx);
+vm.runInContext(read("enrichment-sheets.js") + "; this.__S = ENRICHMENT_SHEETS;", ctx);
+const ENRICH = ctx.__E;
+const RUNS = ctx.__R;
+for (const key in ctx.__S) {
+  if (!Object.prototype.hasOwnProperty.call(ENRICH, key)) ENRICH[key] = ctx.__S[key];
+}
+function writerFor(it) {
+  if (it.w) return it.w;
+  const exact = ENRICH[it.series + "||" + it.i];
+  if (exact && exact.w) return exact.w;
+  const runs = RUNS[it.series];
+  if (runs) {
+    const n = parseInt(it.i, 10);
+    if (!isNaN(n)) for (const r of runs) if (n >= r.from && n <= r.to) return r.writer;
+  }
+  return "";
+}
+
+// Slugs: creators with long multi-name credits need a URL that fits path
+// limits, so anything over 64 characters is cut and given a stable hash.
+// script.js uses exactly the same rule.
+const fullSlug = (name) => String(name || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+  .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "item";
+function slugHash(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return h.toString(36);
+}
+function slugBase(name) {
+  const full = fullSlug(name);
+  if (full.length <= 64) return full;
+  return full.slice(0, 56).replace(/-+$/g, "") + "-" + slugHash(full);
+}
+
+// ---------------------------------------------------------------------------
+// Creator index (same as script.js creatorIndex).
+// ---------------------------------------------------------------------------
+function buildCreators() {
+  const byName = new Map();
+  for (const it of issues) {
+    const writers = String(writerFor(it) || "").split(/\s*,\s*/).map((n) => n.trim()).filter(Boolean);
+    for (const name of writers) {
+      if (!byName.has(name)) byName.set(name, []);
+      byName.get(name).push(it);
+    }
+  }
+  const names = [...byName.keys()].sort();
+  // Old site slugs (stripped non-ASCII, uncapped), kept only to emit 301 redirects.
+  const legacySlug = (name) => String(name || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\x00-\x7f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "item";
+  const usedFull = new Set();
+  const oldSlugs = new Map();
+  names.forEach((name) => {
+    let slug = legacySlug(name);
+    if (usedFull.has(slug)) {
+      let n = 2;
+      while (usedFull.has(slug + "-" + n)) n++;
+      slug = slug + "-" + n;
+    }
+    usedFull.add(slug);
+    oldSlugs.set(name, slug);
+  });
+  const used = new Set();
+  const list = names.map((name) => {
+    let slug = slugBase(name);
+    if (used.has(slug)) {
+      let n = 2;
+      while (used.has(slug + "-" + n)) n++;
+      slug = slug + "-" + n;
+    }
+    used.add(slug);
+    return { name, slug, oldSlug: oldSlugs.get(name), count: byName.get(name).length };
+  });
+  return list;
+}
+
+// ---------------------------------------------------------------------------
+// Event index (same as script.js eventIndex).
+// ---------------------------------------------------------------------------
+function normaliseEventName(raw) {
+  return String(raw || "")
+    .replace(/\[\[|\]\]/g, "")
+    .replace(/\s*\((?:Event|EVENT)\)\s*$/i, "")
+    .replace(/[\[\]]+/g, "")
+    .trim();
+}
+function buildEvents() {
+  const map = new Map();
+  for (const it of issues) {
+    String(it.tags || "").split(";").map((t) => t.trim()).filter(Boolean).forEach((tag) => {
+      const m = tag.match(/^(?:Tie In|Crossover)\s*:\s*(.+)$/i);
+      if (!m) return;
+      const name = normaliseEventName(m[1]);
+      if (!name) return;
+      if (!map.has(name)) map.set(name, { name, count: 0, years: new Set(), series: new Set() });
+      const entry = map.get(name);
+      entry.count++;
+      entry.years.add(it.y);
+      entry.series.add(it.series);
+    });
+  }
+  const list = [...map.values()].map((e) => ({
+    name: e.name, count: e.count,
+    firstYear: Math.min(...e.years), lastYear: Math.max(...e.years),
+    seriesCount: e.series.size,
+  }));
+  list.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const used = new Set();
+  return list.map((entry) => {
+    let slug = slugBase(entry.name);
+    if (used.has(slug)) {
+      let n = 2;
+      while (used.has(slug + "-" + n)) n++;
+      slug = slug + "-" + n;
+    }
+    used.add(slug);
+    return { ...entry, slug };
+  });
+}
+
+const creators = buildCreators();
+const events = buildEvents();
+const creatorRedirects = creators
+  .filter((c) => c.oldSlug && c.oldSlug !== c.slug)
+  .map((c) => `/creator/${c.oldSlug} 301 /creator/${c.slug}`);
+
+// ---------------------------------------------------------------------------
+// Derived meta: issue counts per year and decade (written to /meta.js).
+// ---------------------------------------------------------------------------
+const yearCounts = {};
+for (const it of issues) yearCounts[it.y] = (yearCounts[it.y] || 0) + 1;
+const decades = [];
+for (let d = 1960; d <= 2020; d += 10) {
+  let count = 0;
+  for (let y = d; y <= d + 9; y++) count += yearCounts[y] || 0;
+  if (count) decades.push({ label: d + "s", count });
+}
+const meta = {
+  generated: manifest.generated,
+  issueCount: manifest.issueCount,
+  seriesCount: manifest.seriesCount,
+  writerCount: creators.length,
+  eventCount: events.length,
+  yearCounts,
+  decades,
+};
+const metaJs = "// Generated by tools/build-routes.mjs from data/*.json. Do not edit by hand.\n" +
+  "window.LONGBOX_META = " + JSON.stringify(meta) + ";\n";
+fs.writeFileSync(path.join(ROOT, "meta.js"), metaJs);
+
+// ---------------------------------------------------------------------------
+// Shared metadata text (must match seo.js).
+// ---------------------------------------------------------------------------
+const descHome = `The Long Box is a free Marvel Comics reading order. Every issue of every Earth-616 series, ${manifest.issueCount.toLocaleString("en-US")} in all, from Fantastic Four #1 (1961) to ${manifest.lastDate}.`;
+
+function coreRoutes() {
+  return [
+    { path: "/", title: "The Long Box — Marvel Comics Reading Order, 1961 to 2026", description: descHome, priority: "1.0", freq: "weekly" },
+    { path: "/browse", title: "All Series — Marvel Comics Reading Order | The Long Box", description: `Every Marvel series in publication order on The Long Box: ${manifest.seriesCount.toLocaleString("en-US")} titles and ${manifest.issueCount.toLocaleString("en-US")} issues, ${manifest.firstDate} to ${manifest.lastDate}.`, priority: "0.9", freq: "weekly" },
+    { path: "/all", title: "Full Reading Order — Every Marvel Issue in Publication Order | The Long Box", description: `All ${manifest.issueCount.toLocaleString("en-US")} Marvel Earth-616 issues in publication order, interleaved month by month from Fantastic Four #1 (1961) to ${manifest.lastDate}.`, priority: "0.9", freq: "weekly" },
+    { path: "/start", title: "Where to Start — Marvel Reading Order for New Readers | The Long Box", description: "Six guided entry points into the Marvel Earth-616 reading order: the 1961 beginning, 1975, the big events, a modern number one, a short run and the newest issues.", priority: "0.8", freq: "monthly" },
+    { path: "/timeline", title: "Timeline by Year — Marvel Comics 1961 to 2026 | The Long Box", description: "Every cover year of the Marvel Earth-616 archive with its issue count and biggest series. Pick a year to open it in the full reading order.", priority: "0.7", freq: "monthly" },
+    { path: "/creators", title: "Comic Writers — Every Credited Writer | The Long Box", description: `All ${creators.length.toLocaleString("en-US")} writers credited in The Long Box archive, with issue counts and a page for each writer.`, priority: "0.6", freq: "monthly" },
+    { path: "/events", title: "Event Guides — Marvel Crossover Reading Orders | The Long Box", description: `Reading guides for ${events.length} Marvel crossover events, built from the issue tags: main event series and tie-ins in cover-date order.`, priority: "0.6", freq: "monthly" },
+    { path: "/paths", title: "Reading Paths — Guided Marvel Reading Orders | The Long Box", description: "Five short guided reading paths through the Marvel archive, from the 1961 starter path to the biggest events. Add a whole path to a shareable list.", priority: "0.6", freq: "monthly" },
+    { path: "/stats", title: "Archive Statistics — The Long Box", description: `Issue counts, cover-date span, issues per decade and year, top writers and top series in The Long Box archive of ${manifest.issueCount.toLocaleString("en-US")} Marvel issues.`, priority: "0.5", freq: "monthly" },
+    { path: "/about", title: "About The Long Box — A Fan-Made Marvel Reading Guide", description: "What The Long Box is, how the importance tiers and event tags work, the eras covered, and the plan for the archive. Fan-made and not affiliated with Marvel.", priority: "0.5", freq: "monthly" },
+  ];
+}
+
+function seriesRoute(s) {
+  const dateRange = `${s.first.y} to ${s.last.y}`;
+  return {
+    path: "/series/" + s.slug,
+    title: `${s.name} Reading Order (${s.first.y}–${s.last.y}) | The Long Box`,
+    description: `Every issue of ${s.name} in publication order: ${s.count} issue${s.count === 1 ? "" : "s"}, ${dateRange}. Part of The Long Box Marvel Earth-616 reading guide.`,
+    priority: "0.7", freq: "monthly",
+    crumbs: [{ name: "Series index", path: "/browse" }, { name: s.name, path: "/series/" + s.slug }],
+    schema: { "@type": "CollectionPage", name: `${s.name} — Reading Order`, numberOfItems: s.count },
+  };
+}
+function creatorRoute(c) {
+  return {
+    path: "/creator/" + c.slug,
+    title: `${c.name} — Comics Credited to ${c.name} | The Long Box`,
+    description: `${c.name} is credited on ${c.count} issue${c.count === 1 ? "" : "s"} in The Long Box Marvel Earth-616 reading order. See every issue, grouped by series.`,
+    priority: "0.4", freq: "monthly",
+    crumbs: [{ name: "Writers", path: "/creators" }, { name: c.name, path: "/creator/" + c.slug }],
+    schema: { "@type": "CollectionPage", name: `${c.name} — Credited Issues`, numberOfItems: c.count },
+  };
+}
+function eventRoute(e) {
+  return {
+    path: "/event/" + e.slug,
+    title: `${e.name} Reading Order — Event Guide | The Long Box`,
+    description: `${e.name} reading order: ${e.count} issue${e.count === 1 ? "" : "s"} across ${e.seriesCount} series, ${e.firstYear}–${e.lastYear}. Main event series and tie-ins in cover-date order.`,
+    priority: "0.5", freq: "monthly",
+    crumbs: [{ name: "Event guides", path: "/events" }, { name: e.name, path: "/event/" + e.slug }],
+    schema: { "@type": "CollectionPage", name: `${e.name} — Event Guide`, numberOfItems: e.count },
+  };
+}
+
+const core = coreRoutes();
+const seriesRoutes = manifest.series.map(seriesRoute);
+const creatorRoutes = creators.map(creatorRoute);
+const eventRoutes = events.map(eventRoute);
+const allRoutes = [...core, ...seriesRoutes, ...creatorRoutes, ...eventRoutes];
+
+// ---------------------------------------------------------------------------
+// Sitemap. Every URL is checked against the route list before writing.
+// ---------------------------------------------------------------------------
+function buildSitemap() {
+  const seen = new Set();
+  const today = new Date().toISOString().slice(0, 10);
+  const rows = [];
+  for (const r of allRoutes) {
+    if (!r.path || seen.has(r.path)) throw new Error("Duplicate or empty sitemap path: " + r.path);
+    if (!/^\/([a-z0-9-]+\/[a-z0-9-]+|[a-z0-9-]*)$/.test(r.path)) throw new Error("Bad sitemap path: " + r.path);
+    seen.add(r.path);
+    rows.push(`  <url><loc>${ORIGIN}${r.path === "/" ? "/" : r.path}</loc><lastmod>${today}</lastmod><changefreq>${r.freq}</changefreq><priority>${r.priority}</priority></url>`);
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${rows.join("\n")}\n</urlset>\n`;
+}
+const sitemap = buildSitemap();
+fs.writeFileSync(path.join(ROOT, "sitemap.xml"), sitemap);
+
+// Old long creator URLs keep working with a 301 to the capped slug.
+const redirectsTxt = [
+  "# Generated by tools/build-routes.mjs. Do not edit by hand.",
+  ...creatorRedirects,
+  "/*    /index.html   200",
+].join("\n") + "\n";
+fs.writeFileSync(path.join(ROOT, "_redirects"), redirectsTxt);
+
+// Compare against the previous sitemap set so dead URLs are reported.
+const previousSitemap = process.env.LONGBOX_PREV_SITEMAP
+  ? path.resolve(process.env.LONGBOX_PREV_SITEMAP)
+  : path.join(ROOT, ".sitemap.prev.xml");
+if (fs.existsSync(previousSitemap)) {
+  const oldSet = fs.readFileSync(previousSitemap, "utf8");
+  const oldLocs = new Set([...oldSet.matchAll(/<loc>https:\/\/thelongboxgo\.netlify\.app([^<]*)<\/loc>/g)].map((m) => m[1]));
+  const newLocs = new Set(allRoutes.map((r) => r.path));
+  const dead = [...oldLocs].filter((u) => !newLocs.has(u));
+  const added = [...newLocs].filter((u) => !oldLocs.has(u));
+  console.log(`Sitemap: previous ${oldLocs.size} URLs, removed dead ${dead.length}${dead.length ? ": " + dead.slice(0, 20).join(", ") : ""}, added ${added.length}`);
+}
+
+// ---------------------------------------------------------------------------
+// Static route shells for dist/.
+// ---------------------------------------------------------------------------
+const escAttr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+function headExtras(route) {
+  const url = ORIGIN + (route.path === "/" ? "/" : route.path);
+  // Same ids seo.js uses, so the app updates these blocks in place instead of
+  // adding a second copy on first load.
+  const tags = [];
+  if (route.crumbs) {
+    const breadcrumb = {
+      "@context": "https://schema.org", "@type": "BreadcrumbList",
+      itemListElement: [{ "@type": "ListItem", position: 1, name: "Home", item: ORIGIN + "/" }].concat(
+        route.crumbs.map((c, i) => ({ "@type": "ListItem", position: i + 2, name: c.name, item: ORIGIN + c.path }))),
+    };
+    tags.push(`<script type="application/ld+json" id="jsonld-breadcrumb">${JSON.stringify(breadcrumb).replace(/</g, "\\u003c")}</script>`);
+  }
+  if (route.schema) {
+    const page = {
+      "@context": "https://schema.org", ...route.schema,
+      description: route.description, url, inLanguage: "en-US",
+      isPartOf: { "@type": "WebSite", name: "The Long Box", url: ORIGIN + "/" },
+    };
+    tags.push(`<script type="application/ld+json" id="jsonld-page">${JSON.stringify(page).replace(/</g, "\\u003c")}</script>`);
+  }
+  return tags.join("\n");
+}
+
+function shellFor(template, route) {
+  const url = ORIGIN + (route.path === "/" ? "/" : route.path);
+  let html = template;
+  const swap = (pattern, replacement) => {
+    if (!pattern.test(html)) throw new Error("Shell template is missing: " + pattern);
+    html = html.replace(pattern, replacement);
+  };
+  swap(/<title>[^<]*<\/title>/, `<title>${escAttr(route.title)}</title>`);
+  swap(/<meta name="description" content="[^"]*">/, `<meta name="description" content="${escAttr(route.description)}">`);
+  swap(/<link rel="canonical" id="canonicalLink" href="[^"]*">/, `<link rel="canonical" id="canonicalLink" href="${url}">`);
+  swap(/<meta property="og:title" content="[^"]*">/, `<meta property="og:title" content="${escAttr(route.title)}">`);
+  swap(/<meta property="og:description" content="[^"]*">/, `<meta property="og:description" content="${escAttr(route.description)}">`);
+  swap(/<meta property="og:url" content="[^"]*">/, `<meta property="og:url" content="${url}">`);
+  swap(/<meta name="twitter:title" content="[^"]*">/, `<meta name="twitter:title" content="${escAttr(route.title)}">`);
+  swap(/<meta name="twitter:description" content="[^"]*">/, `<meta name="twitter:description" content="${escAttr(route.description)}">`);
+  const extras = headExtras(route);
+  if (extras) html = html.replace("</head>", extras + "\n</head>");
+  return html;
+}
+
+function writeShell(template, route) {
+  const dir = route.path === "/" ? DIST : path.join(DIST, ...route.path.split("/").filter(Boolean));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "index.html"), shellFor(template, route));
+}
+
+function copyTree(src, dest) {
+  const skip = new Set(["tools", "dist", ".git", ".freebuff", ".cloud-attachments", "node_modules", ".netlify"]);
+  for (const name of fs.readdirSync(src, { withFileTypes: true })) {
+    if (skip.has(name.name)) continue;
+    const from = path.join(src, name.name);
+    const to = path.join(dest, name.name);
+    if (name.isDirectory()) {
+      fs.mkdirSync(to, { recursive: true });
+      copyTree(from, to);
+    } else if (name.isFile()) {
+      fs.copyFileSync(from, to);
+    }
+  }
+}
+
+if (WANT_DIST) {
+  fs.rmSync(DIST, { recursive: true, force: true });
+  fs.mkdirSync(DIST, { recursive: true });
+  copyTree(ROOT, DIST);
+  const template = read("index.html");
+  let written = 0;
+  for (const route of allRoutes) {
+    writeShell(template, route);
+    written++;
+  }
+  // 404 stays a standalone page (it is copied by copyTree).
+  console.log(`Dist: wrote ${written} route shells to ${path.relative(ROOT, DIST)}/`);
+}
+
+console.log(`meta.js: ${metaJs.length} bytes, ${Object.keys(yearCounts).length} years`);
+console.log(`Sitemap: ${allRoutes.length} URLs (${core.length} pages, ${seriesRoutes.length} series, ${creatorRoutes.length} creators, ${eventRoutes.length} events)`);
+console.log(`Issues: ${issues.length}, series: ${manifest.series.length}, writers: ${creators.length}, events: ${events.length}`);

@@ -1,0 +1,6 @@
+[build]
+  command = "node tools/build-routes.mjs --dist"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "20"

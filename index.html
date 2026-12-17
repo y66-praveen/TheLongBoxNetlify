@@ -4,29 +4,26 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-<meta name="theme-color" content="#0B0B0C" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#F2EFE7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141310" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#EDE4D0" media="(prefers-color-scheme: light)">
 
-<title>The Long Box — Complete Marvel Comics Reading Order Guide</title>
-<meta name="description" content="The Long Box is a free, publication-order comic book reading guide. Currently covering Marvel's Earth-616 — 29,800+ issues of every series from Fantastic Four #1 (1961) through 2026 — with more universes and eras planned.">
-<meta name="keywords" content="Marvel reading order, comic book reading order, Earth-616, Marvel reading guide, comic book guide, Marvel timeline, publication order, comic chronology, Marvel events, classic Marvel comics">
-<!-- TODO once deployed: replace https://thelongboxgo.netlify.app with your real domain
-     in the 3 places below (canonical, og:image, JSON-LD url). Everything else
-     on the page updates itself automatically -- these 3 are the only hardcoded ones,
-     because search engines and link-preview bots read them without running JS. -->
-<link rel="canonical" id="canonicalLink" href="https://thelongboxgo.netlify.app">
+<title>The Long Box — Marvel Comics Reading Order, 1961 to 2026</title>
+<meta name="description" content="The Long Box is a free Marvel Comics reading order. Every issue of every Earth-616 series, 29,818 in all, from Fantastic Four #1 (1961) to Nov 2026.">
+<link rel="canonical" id="canonicalLink" href="https://thelongboxgo.netlify.app/">
 
 <meta property="og:type" content="website">
-<meta property="og:title" content="The Long Box — Complete Marvel Comics Reading Order">
-<meta property="og:description" content="A complete comic book reading guide, in real publication order — currently Marvel's Earth-616, from Fantastic Four #1 (1961) to 2026, with more to come.">
+<meta property="og:title" content="The Long Box — Marvel Comics Reading Order, 1961 to 2026">
+<meta property="og:description" content="The Long Box is a free Marvel Comics reading order. Every issue of every Earth-616 series, 29,818 in all, from Fantastic Four #1 (1961) to Nov 2026.">
 <meta property="og:image" content="https://thelongboxgo.netlify.app/social-preview.png">
-<meta property="og:url" content="https://thelongboxgo.netlify.app">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:url" content="https://thelongboxgo.netlify.app/">
 <meta property="og:site_name" content="The Long Box">
 <meta property="og:locale" content="en_US">
 
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="The Long Box — Complete Marvel Comics Reading Order">
-<meta name="twitter:description" content="A complete comic book reading guide, in real publication order — currently Marvel's Earth-616, from Fantastic Four #1 (1961) to 2026, with more to come.">
+<meta name="twitter:title" content="The Long Box — Marvel Comics Reading Order, 1961 to 2026">
+<meta name="twitter:description" content="The Long Box is a free Marvel Comics reading order. Every issue of every Earth-616 series, 29,818 in all, from Fantastic Four #1 (1961) to Nov 2026.">
 <meta name="twitter:image" content="https://thelongboxgo.netlify.app/social-preview.png">
 
 <link rel="icon" type="image/x-icon" href="/favicon.ico">
@@ -37,111 +34,140 @@
   "@type": "WebSite",
   "name": "The Long Box",
   "alternateName": "616 Archive",
-  "description": "A publication-order comic book reading guide, currently covering Marvel's Earth-616.",
-  "url": "https://thelongboxgo.netlify.app"
+  "description": "A publication-order Marvel Comics reading guide covering Earth-616.",
+  "url": "https://thelongboxgo.netlify.app/",
+  "inLanguage": "en-US",
+  "publisher": { "@type": "Organization", "name": "The Long Box" },
+  "potentialAction": {
+    "@type": "SearchAction",
+    "target": { "@type": "EntryPoint", "urlTemplate": "https://thelongboxgo.netlify.app/all?q={search_term_string}" },
+    "query-input": "required name=search_term_string"
+  }
+}
+</script>
+<script type="application/ld+json" id="jsonld-organization">
+{
+  "@context": "https://schema.org",
+  "@type": "Organization",
+  "name": "The Long Box",
+  "url": "https://thelongboxgo.netlify.app/",
+  "logo": "https://thelongboxgo.netlify.app/favicon.ico",
+  "description": "A fan-made publication-order Marvel Comics reading guide."
 }
 </script>
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Archivo:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,600..700;1,9..144,600..700&family=Archivo:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css">
 <script>
 (function () {
   try {
     var saved = localStorage.getItem("archive616_theme");
-    var theme = saved === "light" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", theme);
-  } catch (e) {}
+    document.documentElement.setAttribute("data-theme", saved === "light" ? "light" : "dark");
+  } catch (e) {
+    document.documentElement.setAttribute("data-theme", "dark");
+  }
 })();
 </script>
 </head>
 <body>
 
+<a class="skip-link" href="#pageArea">Skip to content</a>
 <div class="grid-layer" aria-hidden="true"></div>
 
-<header class="site-header">
+<header class="site-header" id="siteHeader">
   <div class="header-inner">
-    <a href="/" class="brand" data-link aria-label="The Long Box — home">
+    <a href="/" class="brand" data-link>
       <span class="brand-mark" aria-hidden="true">616</span>
-      <span class="brand-word">The Long Box</span>
+      <span class="brand-text">
+        <span class="brand-word">The Long Box</span>
+        <span class="brand-tag">Marvel reading order</span>
+      </span>
     </a>
-    <p class="tagline">A publication-order Marvel reading guide</p>
+    <nav class="header-nav" aria-label="Main">
+      <a href="/browse" class="header-link" data-link data-nav="home">Series</a>
+      <a href="/all" class="header-link" data-link data-nav="all">Reading order</a>
+      <a href="/start" class="header-link" data-link data-nav="start">Start here</a>
+      <a href="/creators" class="header-link" data-link data-nav="creators">Creators</a>
+      <a href="/events" class="header-link" data-link data-nav="events">Events</a>
+    </nav>
     <div class="header-actions">
-      <a href="/browse" class="header-link" data-link>All series</a>
-      <a href="/all" class="header-link" data-link>Reading order</a>
-      <a href="/start" class="header-link" data-link>Start here</a>
-      <a href="/stats" class="header-link" data-link>Stats</a>
-      <a href="/about" class="header-link" data-link>About</a>
-      <button id="searchBtn" class="icon-btn" type="button" aria-label="Jump to a series or issue" title="Jump to a series or issue (Ctrl+K)">
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="1.6"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <button id="searchBtn" class="search-btn" type="button" aria-haspopup="dialog">
+        <span class="visually-hidden">Search series and issues</span>
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="1.8"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span class="search-btn-label">Search</span>
+        <kbd class="search-btn-kbd">Ctrl K</kbd>
       </button>
       <button id="randomBtn" class="icon-btn" type="button" aria-label="Open a random issue" title="Random issue">
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7h3.5c4 0 6 10 10 10H21M3 17h3.5c1.4 0 2.6-1.2 3.7-2.8M14.3 9.8C15.4 8.2 16.6 7 18 7h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M18 4l3 3-3 3M18 14l3 3-3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7h3.5c4 0 6 10 10 10H21M3 17h3.5c1.4 0 2.6-1.2 3.7-2.8M14.3 9.8C15.4 8.2 16.6 7 18 7h3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M18 4l3 3-3 3M18 14l3 3-3 3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
-      <button id="themeToggle" class="icon-btn theme-toggle" type="button" aria-label="Switch colour theme" title="Switch colour theme">
-        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="4.2" stroke="currentColor" stroke-width="1.5"/>
-          <path d="M12 2.6V4.4M12 19.6V21.4M4.4 12H2.6M21.4 12H19.6M5.8 5.8L4.5 4.5M19.5 19.5L18.2 18.2M18.2 5.8L19.5 4.5M4.5 19.5L5.8 18.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-        </svg>
-        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-        </svg>
+      <button id="themeToggle" class="icon-btn theme-toggle" type="button" aria-label="Switch to light theme" title="Switch colour theme">
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" stroke="currentColor" stroke-width="1.6"/><path d="M12 2.6V4.4M12 19.6V21.4M4.4 12H2.6M21.4 12H19.6M5.8 5.8L4.5 4.5M19.5 19.5L18.2 18.2M18.2 5.8L19.5 4.5M4.5 19.5L5.8 18.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
       </button>
-      <button id="menuToggle" class="icon-btn menu-toggle" type="button" aria-label="Open series index" aria-controls="seriesNav" aria-expanded="false">
+      <button id="menuToggle" class="icon-btn menu-toggle" type="button" aria-label="Open menu" aria-controls="siteNav" aria-expanded="false">
         <span></span><span></span><span></span>
       </button>
     </div>
   </div>
 </header>
 
-<div class="app-shell">
-  <nav class="series-nav" id="seriesNav" aria-label="Series index">
-    <p class="nav-label">Series index</p>
-    <div class="nav-search">
-      <input type="text" id="navSearch" placeholder="Find a series" aria-label="Find a series">
+<div class="drawer-scrim" id="drawerScrim" hidden></div>
+<nav class="site-drawer" id="siteNav" aria-label="Site menu" aria-hidden="true" inert>
+  <div class="drawer-head">
+    <span class="drawer-title">Menu</span>
+    <button class="icon-btn" id="drawerClose" type="button" aria-label="Close menu">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <button class="drawer-search" id="drawerSearch" type="button">
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="1.8"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    <span>Find a series or issue</span>
+  </button>
+  <p class="drawer-label">Browse</p>
+  <a href="/" class="drawer-link" data-link data-nav="explore">Home</a>
+  <a href="/browse" class="drawer-link" data-link data-nav="home">All series</a>
+  <a href="/all" class="drawer-link" data-link data-nav="all">Full reading order</a>
+  <a href="/timeline" class="drawer-link" data-link data-nav="timeline">Timeline by year</a>
+  <a href="/start" class="drawer-link" data-link data-nav="start">Where to start</a>
+  <p class="drawer-label">Guides</p>
+  <a href="/paths" class="drawer-link" data-link data-nav="paths">Reading paths</a>
+  <a href="/events" class="drawer-link" data-link data-nav="events">Event guides</a>
+  <a href="/creators" class="drawer-link" data-link data-nav="creators">Creators</a>
+  <a href="/stats" class="drawer-link" data-link data-nav="stats">Archive stats</a>
+  <p class="drawer-label">You</p>
+  <a href="/lists" class="drawer-link" data-link data-nav="lists">My lists</a>
+  <a href="/about" class="drawer-link" data-link data-nav="about">About</a>
+</nav>
+
+<main class="page-area" id="pageArea" tabindex="-1">
+  <!-- Views render here -->
+</main>
+
+<button id="scrollTopBtn" class="scroll-top-btn" type="button" title="Back to top" aria-label="Back to top">
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+</button>
+
+<div class="modal-overlay" id="modalOverlay" hidden>
+  <div class="issue-dialog" id="issueDialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle" tabindex="-1">
+    <button class="icon-btn dialog-close" id="modalClose" type="button" aria-label="Close issue details">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+    <p class="dialog-kicker" id="modalSeries"></p>
+    <h2 class="dialog-title" id="modalTitle"></h2>
+    <div class="dialog-summary" id="modalSummary"></div>
+    <dl class="dialog-meta" id="modalMetaGrid"></dl>
+    <div class="dialog-tags" id="modalTags"></div>
+    <div class="dialog-actions">
+      <button class="btn btn-primary" id="modalRead" type="button" aria-pressed="false">Mark as read</button>
+      <button class="btn btn-ghost" id="modalAddList" type="button">Add to list</button>
+      <a class="btn btn-ghost" id="modalSeriesLink" href="/browse" data-link>Series page</a>
     </div>
-    <a href="/browse" class="nav-link nav-home" id="navHome" data-link>All series</a>
-    <a href="/" class="nav-link nav-explore" id="navExplore" data-link>Explore</a>
-    <a href="/all" class="nav-link nav-chrono" id="navChrono" data-link>Full reading order</a>
-    <a href="/start" class="nav-link" id="navStart" data-link>Where to start</a>
-    <a href="/stats" class="nav-link" id="navStats" data-link>Archive stats</a>
-    <a href="/timeline" class="nav-link" id="navTimeline" data-link>Timeline by year</a>
-    <a href="/creators" class="nav-link" id="navCreators" data-link>Creators</a>
-    <a href="/events" class="nav-link" id="navEvents" data-link>Event guides</a>
-    <a href="/paths" class="nav-link" id="navPaths" data-link>Reading paths</a>
-    <a href="/lists" class="nav-link" id="navLists" data-link>My lists</a>
-    <div class="nav-divider"></div>
-    <div class="nav-series-list" id="navSeriesList"></div>
-  </nav>
-
-  <main class="page-area" id="pageArea">
-    <!-- Views render here -->
-  </main>
-</div>
-
-<button id="scrollTopBtn" class="scroll-top-btn" title="Back to top" aria-label="Back to top">&uarr;</button>
-
-<div class="modal-overlay" id="modalOverlay">
-  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-    <button class="modal-close" id="modalClose" aria-label="Close">&times;</button>
-    <div class="modal-content">
-      <div class="modal-body">
-        <span class="modal-series" id="modalSeries"></span>
-        <h2 id="modalTitle"></h2>
-        <div class="modal-summary" id="modalSummary"></div>
-        <div class="modal-meta-grid" id="modalMetaGrid"></div>
-        <div class="modal-tags" id="modalTags"></div>
-        <div class="modal-actions">
-          <button class="read-state-btn" id="modalRead" type="button" aria-pressed="false">Mark as read</button>
-          <button class="ghost-btn" id="modalAddList" type="button">Add to list</button>
-        </div>
-      </div>
-    </div>
-    <div class="modal-nav">
-      <button class="modal-nav-btn" id="modalPrev" aria-label="Previous issue">&larr; Prev</button>
-      <button class="modal-nav-btn modal-random-btn" id="modalRandom" type="button" hidden>Pick another</button>
-      <button class="modal-nav-btn" id="modalNext" aria-label="Next issue">Next &rarr;</button>
+    <div class="dialog-nav">
+      <button class="btn btn-ghost dialog-prev" id="modalPrev" type="button">&larr; Previous issue</button>
+      <button class="btn btn-ghost dialog-random" id="modalRandom" type="button" hidden>Pick another</button>
+      <button class="btn btn-ghost dialog-next" id="modalNext" type="button">Next issue &rarr;</button>
     </div>
   </div>
 </div>
@@ -150,32 +176,40 @@
   <div class="footer-inner">
     <div class="footer-brand">
       <span class="footer-mark">The Long Box</span>
-      <span class="footer-note">Publication-order Marvel reading guide. Fan-made, not affiliated with Marvel.</span>
+      <p class="footer-note">A publication-order Marvel reading guide. Fan-made, not affiliated with Marvel.</p>
+      <p class="footer-credit">Created by <a href="https://www.instagram.com/y66.praveen/" target="_blank" rel="noopener">@y66.praveen</a> &middot; Visual identity by <a href="https://www.instagram.com/y66.prateek/" target="_blank" rel="noopener">@y66.prateek</a></p>
     </div>
-    <nav class="footer-links" aria-label="Footer">
+    <nav class="footer-col" aria-label="Read">
+      <p class="footer-head">Read</p>
+      <a href="/all" data-link>Full reading order</a>
       <a href="/browse" data-link>All series</a>
-      <a href="/all" data-link>Reading order</a>
-      <a href="/timeline" data-link>Timeline</a>
+      <a href="/timeline" data-link>Timeline by year</a>
+      <a href="/start" data-link>Where to start</a>
+    </nav>
+    <nav class="footer-col" aria-label="Guides">
+      <p class="footer-head">Guides</p>
+      <a href="/paths" data-link>Reading paths</a>
+      <a href="/events" data-link>Event guides</a>
       <a href="/creators" data-link>Creators</a>
-      <a href="/events" data-link>Events</a>
-      <a href="/paths" data-link>Paths</a>
+      <a href="/stats" data-link>Archive stats</a>
+    </nav>
+    <nav class="footer-col" aria-label="Site">
+      <p class="footer-head">Site</p>
       <a href="/lists" data-link>My lists</a>
       <a href="/about" data-link>About</a>
-      <a href="https://www.instagram.com/y66.praveen/" target="_blank" rel="noopener">Created by @y66.praveen</a>
-      <a href="https://www.instagram.com/y66.prateek/" target="_blank" rel="noopener">Visual identity by @y66.prateek</a>
+      <span class="footer-version">Edition 3.0</span>
     </nav>
-    <span class="footer-version">v2.1</span>
   </div>
 </footer>
 
-<script src="/data.js"></script>
-<script src="/enrichment-sheets.js"></script>
-<script src="/enrichment.js"></script>
-<script src="/seo.js"></script>
-<script src="/script.js"></script>
-<script src="/depth.js"></script>
+<script src="/data.js" defer></script>
+<script src="/enrichment-sheets.js" defer></script>
+<script src="/enrichment.js" defer></script>
+<script src="/meta.js" defer></script>
+<script src="/seo.js" defer></script>
+<script src="/script.js" defer></script>
 <!-- Cloudflare Web Analytics -->
- <script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "ceadc374beae4805a41a03b16fdb3e77"}'></script>
+<script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "ceadc374beae4805a41a03b16fdb3e77"}'></script>
 <!-- End Cloudflare Web Analytics -->
 </body>
 </html>

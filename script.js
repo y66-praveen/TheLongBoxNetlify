@@ -1,12 +1,23 @@
-// The Long Box — app logic
+// The Long Box — app logic ("The Printed Edition")
 //
 // All issue data comes from LongBoxData.getIssues(yearFrom, yearTo) (data.js).
 // The manifest (data/index.json) gives series names, counts and era ranges, so
-// browse/about pages never load issue rows.
+// the home page and the series index never load issue rows. meta.js adds a
+// small derived summary (issue counts per year and decade).
+"use strict";
+
 const THEME_KEY = "archive616_theme";
 const READ_KEY = "archive616_read_v2";
 const LEGACY_READ_KEY = "archive616_read";
-const SITE_ORIGIN = window.location.origin;
+const LISTS_KEY = "archive616_lists_v1";
+const APP_ORIGIN = window.location.origin;
+
+const PAGE_SIZE = 50;
+const SERIES_PER_PAGE = 60;
+const CREATOR_PER_PAGE = 60;
+const CREATOR_GROUPS_PER_PAGE = 8;
+const CREATOR_GROUP_ISSUE_CAP = 24;
+const EVENT_TIE_BATCH = 60;
 
 const IMPORTANCE_ORDER = ["Essential", "Major", "Recommended", "Semi Optional", "Optional", "Reference Only"];
 const STOPWORDS = new Set(["a", "an", "the", "of", "and", "in", "on", "for", "issue", "issues", "no", "number", "#"]);
@@ -20,10 +31,42 @@ const ABBREVIATIONS = {
 };
 
 const ENRICH = (typeof ENRICHMENT !== "undefined") ? ENRICHMENT : {};
+const LB_META = window.LONGBOX_META || null;
 
 let MANIFEST = null;
 let seriesNames = [];
 const SERIES_META = {};
+const seriesToSlug = {};
+const slugToSeries = {};
+
+// ---------- DOM references (scripts are deferred, so the shell exists) ----------
+const pageArea = document.getElementById("pageArea");
+const siteHeader = document.getElementById("siteHeader");
+const siteFooter = document.querySelector(".site-footer");
+const siteDrawer = document.getElementById("siteNav");
+const drawerScrim = document.getElementById("drawerScrim");
+const drawerClose = document.getElementById("drawerClose");
+const drawerSearch = document.getElementById("drawerSearch");
+const menuToggle = document.getElementById("menuToggle");
+const searchBtn = document.getElementById("searchBtn");
+const randomBtn = document.getElementById("randomBtn");
+const themeToggle = document.getElementById("themeToggle");
+const scrollTopBtn = document.getElementById("scrollTopBtn");
+
+const modalOverlay = document.getElementById("modalOverlay");
+const issueDialog = document.getElementById("issueDialog");
+const modalClose = document.getElementById("modalClose");
+const modalSeries = document.getElementById("modalSeries");
+const modalTitle = document.getElementById("modalTitle");
+const modalSummary = document.getElementById("modalSummary");
+const modalMetaGrid = document.getElementById("modalMetaGrid");
+const modalTags = document.getElementById("modalTags");
+const modalRead = document.getElementById("modalRead");
+const modalAddList = document.getElementById("modalAddList");
+const modalSeriesLink = document.getElementById("modalSeriesLink");
+const modalPrev = document.getElementById("modalPrev");
+const modalNext = document.getElementById("modalNext");
+const modalRandom = document.getElementById("modalRandom");
 
 // ---------- Small helpers ----------
 function esc(str) {
@@ -31,8 +74,12 @@ function esc(str) {
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
+function num(n) { return Number(n || 0).toLocaleString("en-US"); }
 function dateKey(it) { return it.y * 100 + it.m; }
 function byCoverDate(a, b) { return dateKey(a) - dateKey(b); }
+function prefersReducedMotion() {
+  return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
 function eraNames() { return MANIFEST ? MANIFEST.eras.map(e => e.name) : []; }
 function eraRange(era) {
   const e = MANIFEST && MANIFEST.eras.find(x => x.name === era);
@@ -42,6 +89,10 @@ function eraCount(era) {
   const e = MANIFEST && MANIFEST.eras.find(x => x.name === era);
   return e ? e.count : 0;
 }
+function eraYear(dateStr) {
+  const m = String(dateStr || "").match(/\d{4}/);
+  return m ? m[0] : "";
+}
 const ERA_NOTES = {
   "Vol. 1 — Silver Age": "The founding decade: Fantastic Four, Spider-Man, X-Men, Avengers, Thor, Iron Man, Doctor Strange, and the birth of the modern superhero.",
   "Vol. 2 — Bronze Age": "The maturing years: the all-new X-Men, the Dark Phoenix Saga, Days of Future Past, Frank Miller's Daredevil, and Secret Wars.",
@@ -50,8 +101,18 @@ const ERA_NOTES = {
   "Vol. 4 — New Era": "The post-Secret Wars line: All-New, All-Different Marvel, still being built out issue by issue."
 };
 
+function replaceURLParams(updates) {
+  const url = new URL(window.location.href);
+  Object.keys(updates).forEach(k => {
+    const v = updates[k];
+    if (v === null || v === undefined || v === "" || v === "all") url.searchParams.delete(k);
+    else url.searchParams.set(k, String(v));
+  });
+  history.replaceState(null, "", url.pathname + url.search + url.hash);
+}
+
 // ---------- Enrichment lookup ----------
-// The workbook now carries its own writer and one-line summary. The older
+// The workbook carries its own writer and one-line summary. The older
 // enrichment files stay as a fallback for rows the sheets leave blank.
 function getEnrichment(series, issue) {
   const exact = ENRICH[series + "||" + issue];
@@ -69,8 +130,6 @@ function enrichmentFor(item) {
 }
 
 // ---------- Slugs ----------
-const seriesToSlug = {};
-const slugToSeries = {};
 function buildSlugMaps() {
   seriesNames.forEach(name => {
     const meta = SERIES_META[name];
@@ -81,6 +140,25 @@ function buildSlugMaps() {
 }
 function slugify(name) { return seriesToSlug[name] || encodeURIComponent(name); }
 function unslug(slug) { return slugToSeries[slug] || null; }
+
+function splitWriters(value) {
+  return String(value || "").split(/\s*,\s*/).map(name => name.trim()).filter(Boolean);
+}
+function slugHash(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return h.toString(36);
+}
+// Long multi-name writer credits are cut to 64 characters with a stable hash
+// so every creator URL fits. tools/build-routes.mjs uses the same rule.
+function nameSlug(name) {
+  const full = String(name || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "item";
+  if (full.length <= 64) return full;
+  return full.slice(0, 56).replace(/-+$/g, "") + "-" + slugHash(full);
+}
+const creatorSlug = nameSlug;
+const eventSlug = nameSlug;
 
 // ---------- Search index ----------
 function normalize(str) {
@@ -146,7 +224,7 @@ function searchItems(query, items) {
       const isNumeric = /^\d+$/.test(tok);
       let matched = false;
       if (isNumeric) {
-        if (r.i === tok) { matched = true; score += 4; }
+        if (String(r.i) === tok) { matched = true; score += 4; }
         else if (String(r.y) === tok) { matched = true; score += 3; }
       } else {
         if (wordMatch(r.haySeriesWords, tok) || compoundMatch(r.haySeriesCompounds, tok)) { matched = true; score += 3; }
@@ -164,17 +242,38 @@ function searchItems(query, items) {
   return results;
 }
 
+// Series-only matches from the manifest (cheap, no issue data needed).
+function seriesMatches(query, limit) {
+  const q = normalize(query);
+  if (!q) return [];
+  const tokens = q.split(" ").filter(Boolean);
+  const scored = [];
+  for (const s of MANIFEST.series) {
+    const norm = normalize(s.name);
+    if (!norm) continue;
+    const compact = noSpace(norm);
+    let score = 0;
+    if (norm === q || compact === noSpace(q)) score = 100;
+    else if (norm.startsWith(q)) score = 80;
+    else if (tokens.every(t => norm.split(" ").some(w => w.startsWith(t)))) score = 70;
+    else if (norm.includes(q)) score = 50;
+    else if (compact.includes(noSpace(q))) score = 40;
+    if (score) scored.push({ s, score });
+  }
+  scored.sort((a, b) => b.score - a.score || b.s.count - a.s.count || a.s.name.localeCompare(b.s.name));
+  return scored.slice(0, limit || 6).map(x => x.s);
+}
+
 // ---------- Theme ----------
-const themeToggle = document.getElementById("themeToggle");
 function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme === "light" ? "light" : "dark");
+  if (themeToggle) {
+    const isLight = theme === "light";
+    const label = isLight ? "Switch to dark theme" : "Switch to light theme";
+    themeToggle.setAttribute("aria-label", label);
+    themeToggle.setAttribute("title", label);
+  }
 }
-themeToggle.addEventListener("click", () => {
-  const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-  const next = isDark ? "light" : "dark";
-  applyTheme(next);
-  try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
-});
 
 // ---------- Read/progress tracking ----------
 // Versioned store: { v: 2, issues: { "Series#1": true }, last: { series, i, at } }.
@@ -203,6 +302,7 @@ function saveReadStore(store) {
   try { localStorage.setItem(READ_KEY, JSON.stringify(store)); } catch (e) {}
 }
 function getRead() { return loadReadStore().issues; }
+function issueKey(series, issue) { return series + "#" + issue; }
 function isIssueRead(series, issue) { return !!loadReadStore().issues[issueKey(series, issue)]; }
 function setIssueRead(series, issue, val) {
   const store = loadReadStore();
@@ -215,7 +315,7 @@ function setIssueRead(series, issue, val) {
     if (store.last && store.last.series === series && String(store.last.i) === String(issue)) store.last = null;
   }
   saveReadStore(store);
-  if (typeof refreshProgressUI === "function") refreshProgressUI();
+  refreshProgressUI();
 }
 function lastReadIssue() {
   const store = loadReadStore();
@@ -226,82 +326,27 @@ function lastReadIssue() {
 function readCountFor(items) {
   const read = getRead();
   let done = 0;
-  items.forEach(it => { if (read[issueKey(it.series, it.i)]) done++; });
+  for (const it of items) if (read[issueKey(it.series, it.i)]) done++;
   return done;
 }
-function issueKey(series, issue) { return series + "#" + issue; }
-
-// ---------- Mobile nav ----------
-const seriesNavEl = document.getElementById("seriesNav");
-const menuToggle = document.getElementById("menuToggle");
-function closeMobileNav() {
-  seriesNavEl.classList.remove("mobile-open");
-  menuToggle.classList.remove("active");
-  menuToggle.setAttribute("aria-expanded", "false");
-}
-menuToggle.addEventListener("click", () => {
-  const open = seriesNavEl.classList.toggle("mobile-open");
-  menuToggle.classList.toggle("active", open);
-  menuToggle.setAttribute("aria-expanded", String(open));
-});
-
-// ---------- Nav series list ----------
-const navSeriesListEl = document.getElementById("navSeriesList");
-const navSearchEl = document.getElementById("navSearch");
-
-function renderNavList(filterText) {
-  navSeriesListEl.innerHTML = "";
-  const q = (filterText || "").toLowerCase().trim();
-  seriesNames.forEach(name => {
-    if (q && !name.toLowerCase().includes(q)) return;
-    const meta = SERIES_META[name];
-    const a = document.createElement("a");
-    a.href = "/series/" + slugify(name);
-    a.setAttribute("data-link", "");
-    a.className = "nav-series-item";
-    a.innerHTML = `<span>${esc(name)}</span><span class="nav-series-count">${meta ? meta.count : 0}</span>`;
-    navSeriesListEl.appendChild(a);
-  });
-}
-navSearchEl.addEventListener("input", (e) => renderNavList(e.target.value));
-
-function updateNavActive(routeInfo) {
-  document.querySelectorAll(".nav-link, .nav-series-item").forEach(el => el.classList.remove("active"));
-  if (routeInfo.name === "home") document.getElementById("navHome").classList.add("active");
-  else if (routeInfo.name === "all") document.getElementById("navChrono").classList.add("active");
-  else if (routeInfo.name === "explore") document.getElementById("navExplore").classList.add("active");
-  else if (routeInfo.name === "stats") document.getElementById("navStats").classList.add("active");
-  else if (routeInfo.name === "start") document.getElementById("navStart").classList.add("active");
-  else if (routeInfo.name === "timeline") document.getElementById("navTimeline").classList.add("active");
-  else if (routeInfo.name === "lists" || routeInfo.name === "list") document.getElementById("navLists").classList.add("active");
-  else if (routeInfo.name === "creators" || routeInfo.name === "creator") document.getElementById("navCreators").classList.add("active");
-  else if (routeInfo.name === "events" || routeInfo.name === "event") document.getElementById("navEvents").classList.add("active");
-  else if (routeInfo.name === "paths") document.getElementById("navPaths").classList.add("active");
-  else if (routeInfo.name === "series") {
-    document.querySelectorAll(".nav-series-item").forEach(el => {
-      if (el.getAttribute("href") === "/series/" + slugify(routeInfo.seriesName)) el.classList.add("active");
-    });
+function seriesReadMap() {
+  const read = getRead();
+  const map = new Map();
+  for (const key in read) {
+    if (!read[key]) continue;
+    const at = key.lastIndexOf("#");
+    if (at <= 0) continue;
+    const name = key.slice(0, at);
+    map.set(name, (map.get(name) || 0) + 1);
   }
-}
-
-// ---------- SEO ----------
-const canonicalLink = document.getElementById("canonicalLink");
-function setSEO({ title, description, path }) {
-  if (typeof applySEO === "function") {
-    applySEO({ title, description, path });
-  } else {
-    document.title = title;
-    const metaDesc = document.querySelector('meta[name="description"]');
-    if (metaDesc) metaDesc.setAttribute("content", description);
-    if (canonicalLink) canonicalLink.setAttribute("href", SITE_ORIGIN + path);
-  }
+  return map;
 }
 
 // ---------- Formatting ----------
 function tagList(tags) {
   return (tags || "").split(";").map(t => t.trim()).filter(Boolean);
 }
-function impClass(imp) { return "imp-" + (imp || "").replace(/\s+/g, ""); }
+function impClass(imp) { return "imp-" + String(imp || "").replace(/\s+/g, ""); }
 function monthShort(d) {
   const m = (d || "").split(" ")[0];
   return m || "";
@@ -310,16 +355,10 @@ function monthShort(d) {
 // ---------- Data loading ----------
 const ALL_CACHE = { issues: null, promise: null };
 const SERIES_CACHE = new Map();
-// Every issue row already fetched, so other layers (seo.js) can look one up
-// without touching the data loader again.
 const ISSUE_LOOKUP = new Map();
 function rememberIssues(issues) {
   issues.forEach(it => ISSUE_LOOKUP.set(it.series + "#" + it.i, it));
 }
-function findLoadedIssue(seriesName, issueNum) {
-  return ISSUE_LOOKUP.get(seriesName + "#" + issueNum) || null;
-}
-
 function loadAllIssues() {
   if (ALL_CACHE.issues) return Promise.resolve(ALL_CACHE.issues);
   if (!ALL_CACHE.promise) {
@@ -334,7 +373,6 @@ function loadAllIssues() {
   }
   return ALL_CACHE.promise;
 }
-
 function loadSeriesIssues(name) {
   if (SERIES_CACHE.has(name)) return SERIES_CACHE.get(name);
   const meta = SERIES_META[name];
@@ -350,305 +388,15 @@ function loadSeriesIssues(name) {
   return p;
 }
 
-// ---------- URL-driven router ----------
-// / , /browse , /all , /about , /series/<slug> , /series/<slug>/<issue>
-// /all/<slug>/<issue>  ·  query params: sort, imp, era, year, writer, q
-function parseRoute() {
-  const path = window.location.pathname.replace(/\/+$/, "") || "/";
-  const params = new URLSearchParams(window.location.search);
-  let segs = path.split("/").filter(Boolean);
-  if (segs.length && /^index\.html?$/i.test(segs[segs.length - 1])) {
-    segs = segs.slice(0, -1);
-  }
-
-  if (segs.length === 0) return { name: "explore", params };
-  if (segs[0] === "browse") return { name: "home", params };
-  if (segs[0] === "all") return { name: "all", params };
-  if (segs[0] === "about") return { name: "about", params };
-  if (segs[0] === "start") return { name: "start", params };
-  if (segs[0] === "stats") return { name: "stats", params };
-  if (segs[0] === "timeline") return { name: "timeline", params };
-  if (segs[0] === "lists") return { name: "lists", params };
-  if (segs[0] === "list" && segs[1]) return { name: "list", listId: decodeURIComponent(segs[1]), params };
-  if (segs[0] === "creators") return { name: "creators", params };
-  if (segs[0] === "creator" && segs[1]) return { name: "creator", creatorSlug: decodeURIComponent(segs[1]), params };
-  if (segs[0] === "events") return { name: "events", params };
-  if (segs[0] === "event" && segs[1]) return { name: "event", eventSlug: decodeURIComponent(segs[1]), params };
-  if (segs[0] === "paths") return { name: "paths", params };
-  if (segs[0] === "explore") return { name: "explore", params };
-  if (segs[0] === "series" && segs[1]) {
-    const seriesName = unslug(segs[1]);
-    if (!seriesName) return { name: "notfound", params };
-    const modalIssue = segs[2] ? decodeURIComponent(segs[2]) : null;
-    return { name: "series", seriesName, modalIssue, params };
-  }
-  return { name: "explore", params };
+// ---------- SEO wrapper ----------
+let currentBaseMeta = { title: "The Long Box", description: "", path: "/" };
+function applyBaseSEO(meta) {
+  currentBaseMeta = meta;
+  if (typeof LongBoxSEO !== "undefined") LongBoxSEO.apply(meta);
 }
+const descHome = () => `The Long Box is a free Marvel Comics reading order. Every issue of every Earth-616 series, ${num(MANIFEST.issueCount)} in all, from Fantastic Four #1 (1961) to ${MANIFEST.lastDate}.`;
 
-function buildPath(name, opts) {
-  opts = opts || {};
-  if (name === "explore") return "/";
-  if (name === "home") return "/browse";
-  if (name === "all") return "/all";
-  if (name === "about") return "/about";
-  if (name === "start") return "/start";
-  if (name === "stats") return "/stats";
-  if (name === "timeline") return "/timeline";
-  if (name === "lists") return "/lists";
-  if (name === "list") return "/list/" + encodeURIComponent(opts.listId || "");
-  if (name === "creators") return "/creators";
-  if (name === "creator") return "/creator/" + encodeURIComponent(opts.creatorSlug || "");
-  if (name === "events") return "/events";
-  if (name === "event") return "/event/" + encodeURIComponent(opts.eventSlug || "");
-  if (name === "paths") return "/paths";
-  if (name === "series") {
-    let p = "/series/" + slugify(opts.seriesName);
-    if (opts.issue != null) p += "/" + encodeURIComponent(opts.issue);
-    return p;
-  }
-  return "/";
-}
-
-function navigate(path, opts) {
-  opts = opts || {};
-  const method = opts.replace ? "replaceState" : "pushState";
-  history[method](null, "", path);
-  route();
-}
-
-document.addEventListener("click", (e) => {
-  const a = e.target.closest("a[data-link]");
-  if (!a) return;
-  const url = new URL(a.href, window.location.href);
-  if (url.origin !== SITE_ORIGIN) return;
-  e.preventDefault();
-  navigate(url.pathname + url.search);
-});
-window.addEventListener("popstate", () => route());
-// A share link opens with a #l= payload. If the hash changes on the same page
-// (paste or back/forward), rebuild from it instead of showing stale content.
-window.addEventListener("hashchange", () => route());
-
-// ---------- Modal ----------
-const modalOverlay = document.getElementById("modalOverlay");
-const modalClose = document.getElementById("modalClose");
-const modalSeries = document.getElementById("modalSeries");
-const modalTitle = document.getElementById("modalTitle");
-const modalSummary = document.getElementById("modalSummary");
-const modalMetaGrid = document.getElementById("modalMetaGrid");
-const modalTags = document.getElementById("modalTags");
-const modalRead = document.getElementById("modalRead");
-const modalAddList = document.getElementById("modalAddList");
-const modalPrev = document.getElementById("modalPrev");
-const modalNext = document.getElementById("modalNext");
-
-let modalList = [];
-let modalIndex = -1;
-let modalReturnPath = "/";
-let modalBasePath = null;
-let modalBaseSeries = null;
-let modalRandomMode = false;
-let currentSeriesView = null;
-
-// The URL must always name the issue on screen. Inside a series page a
-// same-series issue keeps the /series/<slug>/<issue> deep link; any other
-// issue (global Prev/Next, random pick) uses the /all/<slug>/<issue> link.
-function modalPathFor(item) {
-  if (modalBaseSeries && item.series === modalBaseSeries) {
-    return buildPath("series", { seriesName: item.series, issue: item.i });
-  }
-  return "/all/" + slugify(item.series) + "/" + encodeURIComponent(item.i);
-}
-
-function openModalAt(list, idx, basePathForModal, baseSeries) {
-  modalList = list;
-  modalIndex = idx;
-  modalBasePath = basePathForModal || null;
-  modalBaseSeries = (baseSeries && list[idx] && list[idx].series === baseSeries) ? baseSeries : null;
-  modalRandomMode = false;
-  renderModal();
-  modalOverlay.classList.add("open");
-  history.pushState(null, "", modalPathFor(modalList[modalIndex]) + window.location.search);
-}
-function renderModal() {
-  const item = modalList[modalIndex];
-  if (!item) return;
-  const enr = enrichmentFor(item);
-  modalSeries.textContent = item.series;
-  modalTitle.textContent = "#" + item.i;
-
-  if (enr && enr.s) {
-    modalSummary.style.display = "";
-    modalSummary.innerHTML = `<p>${esc(enr.s)}</p>`;
-  } else {
-    modalSummary.style.display = "none";
-    modalSummary.innerHTML = "";
-  }
-
-  const writerRow = enr && enr.w
-    ? `<div class="modal-meta-item"><span class="modal-meta-label">Writer</span>${esc(enr.w)}</div>`
-    : `<div class="modal-meta-item"><span class="modal-meta-label">Writer</span><span class="meta-unknown">Not yet catalogued</span></div>`;
-
-  modalMetaGrid.innerHTML = `
-    ${writerRow}
-    <div class="modal-meta-item"><span class="modal-meta-label">Cover date</span>${esc(item.d)}</div>
-    <div class="modal-meta-item"><span class="modal-meta-label">Story year</span>${item.sy ? esc(item.sy) : '<span class="meta-unknown">Not recorded</span>'}</div>
-    <div class="modal-meta-item"><span class="modal-meta-label">Era</span>${esc(item.v)}</div>
-    <div class="modal-meta-item"><span class="modal-meta-label">Importance</span>${esc(item.imp)}</div>
-  `;
-  const tags = tagList(item.tags);
-  modalTags.innerHTML = tags.length
-    ? tags.map(t => `<span class="tag-pill">${esc(t)}</span>`).join("")
-    : `<span class="tag-pill">No special tags</span>`;
-  const readNow = isIssueRead(item.series, item.i);
-  if (modalRead) {
-    modalRead.textContent = readNow ? "Read \u2713" : "Mark as read";
-    modalRead.setAttribute("aria-pressed", String(readNow));
-    modalRead.classList.toggle("is-read", readNow);
-    modalRead.setAttribute("aria-label", `Mark ${item.series} #${item.i} as ${readNow ? "unread" : "read"}`);
-  }
-  modalPrev.disabled = false;
-  modalNext.disabled = false;
-  if (modalRandom) modalRandom.hidden = !modalRandomMode;
-  refreshNeighbourButtons(item);
-
-  setSEO({
-    title: `${item.series} #${item.i} — The Long Box`,
-    description: (enr && enr.s) ? enr.s : `${item.series} #${item.i}, released ${item.d}. Part of The Long Box's Marvel Earth-616 reading order.`,
-    path: modalPathFor(item),
-  });
-}
-function closeModalToBase() {
-  modalOverlay.classList.remove("open");
-  modalRandomMode = false;
-  history.replaceState(null, "", modalReturnPath + window.location.search);
-}
-
-// ---------- Previous / Next along the full reading order ----------
-// Neighbours come from the same data door as every page. One window of
-// years is enough for a neighbour, and the file cache means no fetch repeats.
-const NEIGHBOUR_CACHE = new Map();
-function neighbourListFor(item) {
-  const key = item.y;
-  if (!NEIGHBOUR_CACHE.has(key)) {
-    NEIGHBOUR_CACHE.set(key, LongBoxData.getIssues(item.y - 1, item.y + 1)
-      .then(list => list.sort(byCoverDate)));
-  }
-  return NEIGHBOUR_CACHE.get(key);
-}
-let neighbourCheck = 0;
-function refreshNeighbourButtons(item) {
-  const token = ++neighbourCheck;
-  neighbourListFor(item).then(list => {
-    if (token !== neighbourCheck) return;
-    const current = modalList[modalIndex];
-    if (!current || current.series !== item.series || current.i !== item.i) return;
-    const idx = list.findIndex(it => it.series === item.series && it.i === item.i);
-    modalPrev.disabled = idx <= 0;
-    modalNext.disabled = idx < 0 || idx >= list.length - 1;
-  }).catch(() => { modalPrev.disabled = false; modalNext.disabled = false; });
-}
-function stepModal(delta) {
-  const current = modalList[modalIndex];
-  if (!current) return;
-  modalPrev.disabled = true;
-  modalNext.disabled = true;
-  neighbourListFor(current).then(list => {
-    const idx = list.findIndex(it => it.series === current.series && it.i === current.i);
-    const target = idx >= 0 ? list[idx + delta] : null;
-    if (!target) { refreshNeighbourButtons(current); return; }
-    modalList = [target];
-    modalIndex = 0;
-    if (modalBaseSeries && target.series !== modalBaseSeries) modalBaseSeries = null;
-    renderModal();
-    history.replaceState(null, "", modalPathFor(target) + window.location.search);
-  }).catch(() => refreshNeighbourButtons(current));
-}
-modalPrev.addEventListener("click", () => stepModal(-1));
-modalNext.addEventListener("click", () => stepModal(1));
-if (modalRead) modalRead.addEventListener("click", () => {
-  const item = modalList[modalIndex];
-  if (!item) return;
-  setIssueRead(item.series, item.i, !isIssueRead(item.series, item.i));
-  renderModal();
-});
-if (modalAddList) modalAddList.addEventListener("click", () => {
-  const item = modalList[modalIndex];
-  if (item) addToListDialog([{ series: item.series, i: item.i }]);
-});
-modalClose.addEventListener("click", closeModalToBase);
-modalOverlay.addEventListener("click", (e) => { if (e.target === modalOverlay) closeModalToBase(); });
-document.addEventListener("keydown", (e) => {
-  if (cmdkEl && cmdkEl.classList.contains("open")) {
-    if (e.key === "Escape") closeCommandBox();
-    return;
-  }
-  if (e.key === "Escape") { if (modalOverlay.classList.contains("open")) closeModalToBase(); closeMobileNav(); }
-  if (modalOverlay.classList.contains("open")) {
-    if (e.key === "ArrowLeft") stepModal(-1);
-    if (e.key === "ArrowRight") stepModal(1);
-  }
-});
-
-// ---------- Random pick ----------
-function randomCandidateList() {
-  const params = new URLSearchParams(window.location.search);
-  const state = readStateFromParams(params);
-  const filtered = state.q || state.imp.length || state.era.length ||
-    state.year !== "all" || state.from || state.to || state.series || state.event ||
-    (state.writer && state.writer !== "all");
-  if (filtered) {
-    return loadAllIssues().then(items => {
-      const list = applyFiltersAndSort(items, state);
-      return list.length ? list : items;
-    });
-  }
-  if (ALL_CACHE.issues) return Promise.resolve(ALL_CACHE.issues);
-  // No filter and no full list loaded: pick a weighted era file, then one
-  // issue from it. That keeps the header button cheap on a series page.
-  const buckets = MANIFEST.buckets.filter(b => b.count > 0);
-  let roll = Math.random() * MANIFEST.issueCount;
-  let chosen = buckets[buckets.length - 1];
-  for (const bucket of buckets) {
-    if (roll < bucket.count) { chosen = bucket; break; }
-    roll -= bucket.count;
-  }
-  return LongBoxData.getIssues(chosen.from, chosen.to);
-}
-function openRandomIssue() {
-  const btn = document.getElementById("randomBtn");
-  if (btn) btn.disabled = true;
-  randomCandidateList().then(list => {
-    if (!list.length) return;
-    const pick = list[Math.floor(Math.random() * list.length)];
-    modalList = [pick];
-    modalIndex = 0;
-    modalRandomMode = true;
-    modalBaseSeries = null;
-    renderModal();
-    modalOverlay.classList.add("open");
-    history.replaceState(null, "", modalPathFor(pick) + window.location.search);
-  }).catch(err => console.error(err)).then(() => {
-    if (btn) btn.disabled = false;
-  });
-}
-const randomBtn = document.getElementById("randomBtn");
-if (randomBtn) randomBtn.addEventListener("click", openRandomIssue);
-const modalRandom = document.getElementById("modalRandom");
-if (modalRandom) modalRandom.addEventListener("click", openRandomIssue);
-
-// ---------- Scroll to top ----------
-const scrollTopBtn = document.getElementById("scrollTopBtn");
-window.addEventListener("scroll", () => scrollTopBtn.classList.toggle("visible", window.scrollY > 500));
-scrollTopBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
-
-// ---------- Page area ----------
-const pageArea = document.getElementById("pageArea");
-const CHECK_SVG = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12.5L9.5 18L20 6" stroke="white" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-
-// ---------- Loading skeleton ----------
-// Shown only while an era fetch is running. The bars sit where the real
-// rows will sit, so the page does not jump when the data lands.
+// ---------- Skeleton loading ----------
 function skeletonRows(count) {
   let rows = "";
   for (let n = 0; n < count; n++) {
@@ -681,1389 +429,74 @@ function skeletonSimplePage(kicker, title, lede, count) {
     ${skeletonRows(count || 8)}
   `;
 }
-function skeletonExplorePage() {
-  pageArea.setAttribute("aria-busy", "true");
-  pageArea.innerHTML = `
-    <section class="hero">
-      <p class="page-kicker">Earth-616 &middot; ${esc(MANIFEST.firstDate)}&ndash;${esc(MANIFEST.lastDate)}</p>
-      <h1 class="hero-title">Every issue.<br><em>In the order it hit the stands.</em></h1>
-      <p class="hero-lede">A reading order for Marvel's main continuity. Loading the archive&hellip;</p>
-      <dl class="head-figures hero-figures">
-        <div><dt>Issues</dt><dd>${MANIFEST.issueCount.toLocaleString("en-US")}</dd></div>
-                  <div><dt>Series</dt><dd>${MANIFEST.seriesCount.toLocaleString("en-US")}</dd></div>
-          <div><dt>First</dt><dd>${esc(MANIFEST.firstDate)}</dd></div>
-          <div><dt>Latest</dt><dd>${esc(MANIFEST.lastDate)}</dd></div>
-      </dl>
-    </section>
-    ${skeletonRows(7)}
-  `;
-}
 
-function buildIssueCard(item, listRefForModal, idxInList, showSeries, basePathForModal) {
-  const key = issueKey(item.series, item.i);
-  const isRead = !!getRead()[key];
-  const enr = enrichmentFor(item);
-  const card = document.createElement("article");
-  card.className = "issue-card" + (isRead ? " watched" : "");
-
-  const tags = tagList(item.tags);
-  card.innerHTML = `
-    <div class="issue-rail">
-      <span class="issue-year">${esc(item.y)}</span>
-      <span class="issue-month">${esc(monthShort(item.d))}</span>
-    </div>
-    <div class="issue-main">
-      <div class="issue-head">
-        ${showSeries
-          ? `<span class="issue-series-tag">${esc(item.series)}</span><span class="issue-num">#${esc(item.i)}</span>`
-          : `<span class="issue-num issue-num-lead">#${esc(item.i)}</span>`}
-        <span class="issue-date">${esc(item.d)}${showSeries ? " &middot; " + esc(item.v) : ""}</span>
-      </div>
-      ${enr && enr.s ? `<p class="issue-summary">${esc(enr.s)}</p>` : ""}
-      <div class="issue-tags">
-        ${item.sy ? `<span class="tag-pill tag-story">Story yr ${esc(item.sy)}</span>` : ""}
-        ${enr && enr.w ? `<span class="tag-pill tag-writer">${esc(enr.w)}</span>` : ""}
-        ${tags.map(t => `<span class="tag-pill">${esc(t)}</span>`).join("")}
-      </div>
-    </div>
-    <div class="issue-side">
-      <span class="imp-badge ${impClass(item.imp)}">${esc(item.imp)}</span>
-      <span class="read-flag" ${isRead ? "" : "hidden"}>Read</span>
-      <button class="list-add" type="button" aria-label="Add ${esc(item.series)} #${esc(item.i)} to a list" title="Add to a list">+</button>
-      <button class="read-toggle ${isRead ? "checked" : ""}" type="button" aria-pressed="${isRead}" aria-label="Mark ${esc(item.series)} #${esc(item.i)} as ${isRead ? "unread" : "read"}" title="${isRead ? "Mark as unread" : "Mark as read"}">${CHECK_SVG}</button>
-    </div>
-  `;
-
-  card.querySelector(".read-toggle").addEventListener("click", (e) => {
-    e.stopPropagation();
-    const nowRead = !card.classList.contains("watched");
-    setIssueRead(item.series, item.i, nowRead);
-    card.classList.toggle("watched", nowRead);
-    card.querySelector(".read-flag").hidden = !nowRead;
-    const btn = e.currentTarget;
-    btn.classList.toggle("checked", nowRead);
-    btn.setAttribute("aria-pressed", String(nowRead));
-    btn.setAttribute("aria-label", `Mark ${item.series} #${item.i} as ${nowRead ? "unread" : "read"}`);
-    btn.title = nowRead ? "Mark as unread" : "Mark as read";
-  });
-
-  card.querySelector(".list-add").addEventListener("click", (e) => {
-    e.stopPropagation();
-    addToListDialog([{ series: item.series, i: item.i }]);
-  });
-
-  card.addEventListener("click", (e) => {
-    if (e.target.closest(".read-toggle, .list-add")) return;
-    openModalAt(listRefForModal, idxInList, basePathForModal, currentSeriesView);
-  });
-  return card;
-}
-
-let currentProgressEls = null;
-let currentSeriesProgress = null;
-function refreshProgressUI() {
-  if (currentProgressEls) {
-    const { items, fillEl, labelEl } = currentProgressEls;
-    const total = items.length;
-    const done = readCountFor(items);
-    const pct = total ? Math.round((done / total) * 100) : 0;
-    fillEl.style.width = pct + "%";
-    labelEl.textContent = `${done}/${total} read`;
-  }
-  if (currentSeriesProgress) {
-    const { items, fillEl, labelEl } = currentSeriesProgress;
-    const total = items.length;
-    const done = readCountFor(items);
-    const pct = total ? Math.round((done / total) * 100) : 0;
-    fillEl.style.width = pct + "%";
-    labelEl.textContent = `${done} of ${total} read`;
-  }
-}
-
-// ---------- Timeline ----------
-function timelineStrip(issues, activeYear) {
-  const counts = new Map();
-  issues.forEach(it => counts.set(it.y, (counts.get(it.y) || 0) + 1));
-  const years = Array.from(counts.keys()).sort((a, b) => a - b);
-  if (!years.length) return "";
-  const links = years.map(y => {
-    const active = String(activeYear) === String(y) ? " is-active" : "";
-    return `<a class="tl-year${active}" href="/all?year=${y}" data-link><span>${y}</span><em>${counts.get(y)}</em></a>`;
-  }).join("");
-  return `<nav class="timeline-strip" aria-label="Cover-date timeline">${links}</nav>`;
-}
-
-function eraTimeline() {
-  const eras = MANIFEST.eras;
-  const max = Math.max.apply(null, eras.map(e => e.count).concat([1]));
-  return `<ol class="era-timeline">${eras.map(e => {
-    const from = (e.from || "").split(" ").slice(1)[0];
-    const to = (e.to || "").split(" ").slice(1)[0];
-    const pct = Math.max(2, Math.round((e.count / max) * 100));
-    return `<li class="era-band">
-      <a href="/all?era=${encodeURIComponent(e.name)}" data-link>
-        <span class="era-band-years">${esc(from)}&ndash;${esc(to)}</span>
-        <span class="era-band-name">${esc(e.name)}</span>
-        <span class="era-band-bar"><i style="width:${pct}%"></i></span>
-        <span class="era-band-count">${e.count} issues</span>
-      </a>
-    </li>`;
-  }).join("")}</ol>`;
-}
-
-// ---------- Toolbar ----------
-function parseMulti(param) {
-  return param ? param.split(",").filter(Boolean) : [];
-}
-function readStateFromParams(params) {
-  return {
-    sort: params.get("sort") === "desc" ? "desc" : "asc",
-    imp: parseMulti(params.get("imp")),
-    era: parseMulti(params.get("era")),
-    year: params.get("year") || "all",
-    from: params.get("from") || "",
-    to: params.get("to") || "",
-    writer: params.get("writer") || "all",
-    series: params.get("series") || "",
-    event: params.get("event") || "",
-    q: params.get("q") || "",
-  };
-}
-function hasActiveFilters(state) {
-  return !!(state.imp.length || state.era.length || state.year !== "all" ||
-    state.from || state.to || state.series || state.event || state.q ||
-    (state.writer && state.writer !== "all"));
-}
-
-// Event names exist only as tag values ("Tie In: Civil War"). Build the
-// filter list from those tags, so the choices are exactly what the data has.
-const EVENT_NAME_CACHE = new WeakMap();
-function normaliseEventName(raw) {
-  return String(raw || "")
-    .replace(/\[\[|\]\]/g, "")
-    .replace(/\s*\((?:Event|EVENT)\)\s*$/i, "")
-    .replace(/[\[\]]+/g, "")
-    .trim();
-}
-function eventNamesFor(item) {
-  if (EVENT_NAME_CACHE.has(item)) return EVENT_NAME_CACHE.get(item);
-  const names = [];
-  tagList(item.tags).forEach(tag => {
-    const m = tag.match(/^(?:Tie In|Crossover)\s*:\s*(.+)$/i);
-    if (!m) return;
-    const name = normaliseEventName(m[1]);
-    if (name && !names.includes(name)) names.push(name);
-  });
-  EVENT_NAME_CACHE.set(item, names);
-  return names;
-}
-function eventCountsFor(items) {
-  const counts = new Map();
-  items.forEach(it => eventNamesFor(it).forEach(name => counts.set(name, (counts.get(name) || 0) + 1)));
-  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-}
-function buildDatalist(id, values) {
-  const list = document.createElement("datalist");
-  list.id = id;
-  const frag = document.createDocumentFragment();
-  values.forEach(value => {
-    const opt = document.createElement("option");
-    opt.value = value;
-    frag.appendChild(opt);
-  });
-  list.appendChild(frag);
-  return list;
-}
-
-
-function makeMultiSelect(idBase, placeholderLabel, options, selected, onChange) {
-  const wrap = document.createElement("div");
-  wrap.className = "multi-select";
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "tb-select multi-select-btn";
-  wrap.appendChild(btn);
-  const panel = document.createElement("div");
-  panel.className = "multi-select-panel";
-  options.forEach(opt => {
-    const row = document.createElement("label");
-    row.className = "multi-select-row";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.value = opt;
-    cb.checked = selected.includes(opt);
-    cb.addEventListener("change", () => {
-      const next = Array.from(panel.querySelectorAll("input:checked")).map(i => i.value);
-      updateLabel(next);
-      onChange(next);
-    });
-    row.appendChild(cb);
-    row.appendChild(document.createTextNode(" " + opt));
-    panel.appendChild(row);
-  });
-  wrap.appendChild(panel);
-
-  function updateLabel(sel) {
-    btn.textContent = sel.length === 0 ? placeholderLabel
-      : sel.length === 1 ? sel[0]
-      : sel.length + " selected";
-    btn.classList.toggle("active", sel.length > 0);
-  }
-  updateLabel(selected);
-
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    document.querySelectorAll(".multi-select-panel.open").forEach(p => { if (p !== panel) p.classList.remove("open"); });
-    panel.classList.toggle("open");
-  });
-  document.addEventListener("click", (e) => {
-    if (!wrap.contains(e.target)) panel.classList.remove("open");
-  });
-
-  return wrap;
-}
-
-function makeToolbar(items, params, showSeriesYearFilter, onChange) {
-  let state = readStateFromParams(params);
-  const years = Array.from(new Set(items.map(i => i.y))).sort((a, b) => a - b);
-
-  const bar = document.createElement("div");
-  bar.className = "toolbar";
-  bar.innerHTML = `
-    <div class="tb-group">
-      <button class="tb-btn sort-btn" id="tbSort">${state.sort === "asc" ? "Oldest first" : "Newest first"}</button>
-    </div>
-    <div class="tb-group" id="tbFilterGroup"></div>
-    <div class="tb-spacer"></div>
-    <div class="tb-group tb-search">
-      <input type="search" id="tbSearch" placeholder="Search series, issue, year" value="${esc(state.q)}" aria-label="Search this list">
-    </div>
-    <div class="tb-progress">
-      <div class="tb-progress-track"><div class="tb-progress-fill" id="tbProgressFill"></div></div>
-      <span id="tbProgressLabel"></span>
-    </div>
-  `;
-
-  function commit(patch) {
-    state = { ...state, ...patch };
-    const url = new URL(window.location.href);
-    const setOrDel = (k, v) => {
-      const empty = v === null || v === undefined || v === "" || v === "all" || v === "asc" || (Array.isArray(v) && v.length === 0);
-      if (empty) url.searchParams.delete(k);
-      else url.searchParams.set(k, Array.isArray(v) ? v.join(",") : v);
-    };
-    setOrDel("sort", state.sort);
-    setOrDel("imp", state.imp);
-    setOrDel("era", state.era);
-    setOrDel("year", state.year);
-    setOrDel("from", state.from);
-    setOrDel("to", state.to);
-    setOrDel("writer", state.writer);
-    setOrDel("series", state.series);
-    setOrDel("event", state.event);
-    setOrDel("q", state.q);
-    history.replaceState(null, "", url.pathname + url.search);
-    onChange(state);
-  }
-
-  const filterGroup = bar.querySelector("#tbFilterGroup");
-  filterGroup.appendChild(makeMultiSelect("tbImp", "All importance", IMPORTANCE_ORDER, state.imp,
-    (sel) => commit({ imp: sel })));
-
-  const eras = [];
-  items.forEach(it => { if (!eras.includes(it.v)) eras.push(it.v); });
-  const order = eraNames();
-  eras.sort((a, b) => order.indexOf(a) - order.indexOf(b));
-  filterGroup.appendChild(makeMultiSelect("tbEra", "All eras", eras, state.era,
-    (sel) => commit({ era: sel })));
-
-  if (showSeriesYearFilter) {
-    const yearSel = document.createElement("select");
-    yearSel.className = "tb-select";
-    yearSel.id = "tbYear";
-    yearSel.setAttribute("aria-label", "Filter by single year");
-    yearSel.innerHTML = `<option value="all">All years</option>` +
-      years.map(y => `<option value="${y}" ${String(state.year) === String(y) ? "selected" : ""}>${y}</option>`).join("");
-    yearSel.addEventListener("change", (e) => commit({ year: e.target.value }));
-    filterGroup.appendChild(yearSel);
-
-    // Year range, separate from the single-year chip filter.
-    const rangeWrap = document.createElement("div");
-    rangeWrap.className = "tb-range";
-    rangeWrap.innerHTML = `<select class="tb-select" id="tbFrom" aria-label="Filter from year"></select><span class="tb-range-sep">to</span><select class="tb-select" id="tbTo" aria-label="Filter to year"></select>`;
-    const fromSel = rangeWrap.querySelector("#tbFrom");
-    const toSel = rangeWrap.querySelector("#tbTo");
-    fromSel.innerHTML = `<option value="">From year</option>` +
-      years.map(y => `<option value="${y}" ${String(state.from) === String(y) ? "selected" : ""}>${y}</option>`).join("");
-    toSel.innerHTML = `<option value="">To year</option>` +
-      years.map(y => `<option value="${y}" ${String(state.to) === String(y) ? "selected" : ""}>${y}</option>`).join("");
-    fromSel.addEventListener("change", (e) => commit({ from: e.target.value }));
-    toSel.addEventListener("change", (e) => commit({ to: e.target.value }));
-    filterGroup.appendChild(rangeWrap);
-
-    const writers = Array.from(new Set(items.map(it => {
-      const enr = enrichmentFor(it);
-      return enr ? enr.w : "";
-    }).filter(Boolean))).sort((a, b) => a.localeCompare(b));
-    if (writers.length) {
-      const writerInput = document.createElement("input");
-      writerInput.type = "search";
-      writerInput.className = "tb-select";
-      writerInput.id = "tbWriter";
-      writerInput.placeholder = "Writer";
-      writerInput.title = "Type a writer name";
-      writerInput.setAttribute("aria-label", "Filter by writer name");
-      writerInput.setAttribute("list", "tbWriterList");
-      writerInput.autocomplete = "off";
-      writerInput.value = state.writer !== "all" ? state.writer : "";
-      filterGroup.appendChild(writerInput);
-      filterGroup.appendChild(buildDatalist("tbWriterList", writers));
-      let writerTimer;
-      const commitWriter = (value) => commit({ writer: value.trim() || "all" });
-      writerInput.addEventListener("input", (e) => {
-        clearTimeout(writerTimer);
-        const value = e.target.value;
-        writerTimer = setTimeout(() => commitWriter(value), 240);
-      });
-      writerInput.addEventListener("change", (e) => commitWriter(e.target.value));
-    }
-
-    const seriesList = Array.from(new Set(items.map(it => it.series))).sort((a, b) => a.localeCompare(b));
-    const seriesInput = document.createElement("input");
-    seriesInput.type = "search";
-    seriesInput.className = "tb-select";
-    seriesInput.id = "tbSeries";
-    seriesInput.placeholder = "Series";
-    seriesInput.title = "Type a series name";
-    seriesInput.setAttribute("aria-label", "Filter by series name");
-    seriesInput.setAttribute("list", "tbSeriesList");
-    seriesInput.autocomplete = "off";
-    seriesInput.value = state.series || "";
-    filterGroup.appendChild(seriesInput);
-    filterGroup.appendChild(buildDatalist("tbSeriesList", seriesList));
-    let seriesTimer;
-    seriesInput.addEventListener("input", (e) => {
-      clearTimeout(seriesTimer);
-      const value = e.target.value;
-      seriesTimer = setTimeout(() => commit({ series: value.trim() }), 240);
-    });
-    seriesInput.addEventListener("change", (e) => commit({ series: e.target.value.trim() }));
-
-    const events = eventCountsFor(items);
-    const eventInput = document.createElement("input");
-    eventInput.type = "search";
-    eventInput.className = "tb-select";
-    eventInput.id = "tbEvent";
-    eventInput.placeholder = "Event";
-    eventInput.title = "Type or pick an event name";
-    eventInput.setAttribute("aria-label", "Filter by event");
-    eventInput.setAttribute("list", "tbEventList");
-    eventInput.autocomplete = "off";
-    eventInput.value = state.event || "";
-    filterGroup.appendChild(eventInput);
-    filterGroup.appendChild(buildDatalist("tbEventList", events.map(([name]) => name)));
-    eventInput.addEventListener("change", (e) => commit({ event: e.target.value.trim() }));
-
-    const clearBtn = document.createElement("button");
-    clearBtn.type = "button";
-    clearBtn.className = "tb-btn tb-clear";
-    clearBtn.textContent = "Clear filters";
-    clearBtn.addEventListener("click", () => {
-      const base = currentSeriesView ? buildPath("series", { seriesName: currentSeriesView }) : "/all";
-      history.replaceState(null, "", base);
-      route();
-    });
-    filterGroup.appendChild(clearBtn);
-  }
-
-  currentProgressEls = { items, fillEl: bar.querySelector("#tbProgressFill"), labelEl: bar.querySelector("#tbProgressLabel") };
-  refreshProgressUI();
-
-  bar.querySelector("#tbSort").addEventListener("click", (e) => {
-    const next = state.sort === "asc" ? "desc" : "asc";
-    e.currentTarget.textContent = next === "asc" ? "Oldest first" : "Newest first";
-    commit({ sort: next });
-  });
-  let debounceTimer;
-  bar.querySelector("#tbSearch").addEventListener("input", (e) => {
-    clearTimeout(debounceTimer);
-    const val = e.target.value;
-    debounceTimer = setTimeout(() => commit({ q: val }), 220);
-  });
-
-  return { bar, state };
-}
-
-function matchesFilters(i, state) {
-  if (state.imp.length && !state.imp.includes(i.imp)) return false;
-  if (state.era.length && !state.era.includes(i.v)) return false;
-  if (state.year !== "all" && String(i.y) !== String(state.year)) return false;
-  if (state.from && i.y < Number(state.from)) return false;
-  if (state.to && i.y > Number(state.to)) return false;
-  if (state.series && !i.series.toLowerCase().includes(state.series.trim().toLowerCase())) return false;
-  if (state.event) {
-    const wanted = state.event.trim().toLowerCase();
-    if (!eventNamesFor(i).some(name => name.toLowerCase() === wanted)) return false;
-  }
-  if (state.writer !== "all" && state.writer) {
-    const enr = enrichmentFor(i);
-    if (!enr || !splitWriters(enr.w).some(name => name.toLowerCase() === state.writer.trim().toLowerCase())) return false;
-  }
-  return true;
-}
-
-function applyFiltersAndSort(items, state) {
-  if (state.q && state.q.trim()) {
-    const results = searchItems(state.q, items);
-    const scoreMap = new Map();
-    results.forEach(({ r, score }) => scoreMap.set(r.series + "#" + r.i, score));
-    const out = items.filter(i => scoreMap.has(i.series + "#" + i.i) && matchesFilters(i, state));
-    out.sort((a, b) => {
-      const sa = scoreMap.get(a.series + "#" + a.i), sb = scoreMap.get(b.series + "#" + b.i);
-      if (sb !== sa) return sb - sa;
-      return state.sort === "asc" ? dateKey(a) - dateKey(b) : dateKey(b) - dateKey(a);
-    });
-    return out;
-  }
-  const out = items.filter(i => matchesFilters(i, state));
-  out.sort((a, b) => state.sort === "asc" ? dateKey(a) - dateKey(b) : dateKey(b) - dateKey(a));
-  return out;
-}
-
-const PAGE_SIZE = 150;
-
-function renderIssueListWithPaging(container, allFiltered, showSeries, basePathForModal, deepLinkIssue) {
-  container.innerHTML = "";
-  let renderCount = Math.min(PAGE_SIZE, allFiltered.length);
-
-  if (currentProgressEls) {
-    currentProgressEls.items = allFiltered;
-    refreshProgressUI();
-  }
-
-  if (deepLinkIssue) {
-    const idx = allFiltered.findIndex(it => it.i === deepLinkIssue);
-    if (idx >= renderCount) renderCount = idx + 20;
-  }
-
-  function draw() {
-    const noun = allFiltered.length === 1 ? "issue matches" : "issues match";
-    container.innerHTML = `<p class="result-count" role="status">${allFiltered.length.toLocaleString("en-US")} ${noun} these filters.</p>`;
-    if (allFiltered.length === 0) {
-      container.innerHTML += `<p class="empty-msg">No issues match these filters. Clear one filter and try again.</p>`;
-      return;
-    }
-    const listEl = document.createElement("div");
-    listEl.className = "issue-list";
-    let lastYear = null;
-    const visible = allFiltered.slice(0, renderCount);
-    visible.forEach((item, idx) => {
-      if (item.y !== lastYear) {
-        const count = allFiltered.filter(x => x.y === item.y).length;
-        const div = document.createElement("div");
-        div.className = "year-divider";
-        div.id = "year-" + item.y;
-        div.innerHTML = `<span class="year-divider-label">${item.y}</span><span class="year-divider-count">${count} issues</span>`;
-        listEl.appendChild(div);
-        lastYear = item.y;
-      }
-      const card = buildIssueCard(item, allFiltered, idx, showSeries, basePathForModal);
-      if (deepLinkIssue && item.i === deepLinkIssue) card.id = "deepLinkTarget";
-      listEl.appendChild(card);
-    });
-    container.appendChild(listEl);
-
-    if (renderCount < allFiltered.length) {
-      const btn = document.createElement("button");
-      btn.className = "load-more-btn";
-      btn.textContent = `Load ${Math.min(PAGE_SIZE, allFiltered.length - renderCount)} more — ${allFiltered.length - renderCount} remaining`;
-      btn.addEventListener("click", () => { renderCount += PAGE_SIZE; draw(); });
-      container.appendChild(btn);
-    }
-  }
-  draw();
-
-  if (deepLinkIssue) {
-    const target = document.getElementById("deepLinkTarget");
-    if (target) {
-      const idx = allFiltered.findIndex(it => it.i === deepLinkIssue);
-      openModalAt(allFiltered, idx, basePathForModal);
-      target.scrollIntoView({ block: "center" });
-    }
-  }
-}
-
-// ---------- Views ----------
-function renderHome() {
-  modalReturnPath = "/browse";
-  setSEO({
-    title: "All Series — The Long Box (Marvel Comics Reading Order)",
-    description: "Every Marvel Comics series in publication order, from Fantastic Four #1 (1961) through 2026, organised as an index of series.",
-    path: "/browse",
-  });
-  const read = getRead();
-  pageArea.innerHTML = `
-    <header class="page-head">
-      <p class="page-kicker">Series index &middot; Earth-616</p>
-      <h1 class="page-title">All series</h1>
-      <p class="page-lede">${MANIFEST.seriesCount} series, ${MANIFEST.issueCount.toLocaleString("en-US")} issues, ${MANIFEST.firstDate} to ${MANIFEST.lastDate}. Open a series to read its issues in cover-date order.</p>
-    </header>
-    <div class="series-index" id="seriesIndex"></div>
-  `;
-  const grid = document.getElementById("seriesIndex");
-  seriesNames.forEach(name => {
-    const meta = SERIES_META[name];
-    let done = 0;
-    for (const k in read) {
-      if (k.indexOf(name + "#") === 0) done++;
-    }
-    const pct = meta.count ? Math.round((done / meta.count) * 100) : 0;
-    const a = document.createElement("a");
-    a.href = "/series/" + slugify(name);
-    a.setAttribute("data-link", "");
-    a.className = "series-row";
-    a.innerHTML = `
-      <span class="series-row-name">${esc(name)}</span>
-      <span class="series-row-meta">${meta.count} issue${meta.count === 1 ? "" : "s"}</span>
-      <span class="series-row-years">${meta.first.y}&ndash;${meta.last.y}</span>
-      <span class="series-row-progress" aria-hidden="true"><i style="width:${pct}%"></i></span>
-      <span class="series-row-pct">${pct ? pct + "%" : ""}</span>
-    `;
-    grid.appendChild(a);
-  });
-}
-
-function renderSeries(name, modalIssue, params, token) {
-  if (!SERIES_META[name]) { renderNotFound(); return Promise.resolve(); }
-  currentSeriesView = name;
-  modalReturnPath = buildPath("series", { seriesName: name });
-  const meta = SERIES_META[name];
-  if (!SERIES_CACHE.has(name)) {
-    skeletonListPage(meta.era, name, `${meta.count} issues, ${meta.first.d} to ${meta.last.d}.`);
-  }
-  return loadSeriesIssues(name).then(items => {
-    if (token !== routeToken) return;
-    pageArea.removeAttribute("aria-busy");
-    setSEO({
-      title: `${name} Reading Order (#${items[0].i}–#${items[items.length - 1].i}) — The Long Box`,
-      description: `Every issue of ${name} in publication order, ${items[0].y}–${items[items.length - 1].y}. Part of The Long Box's complete Marvel Earth-616 reading guide.`,
-      path: buildPath("series", { seriesName: name }),
-    });
-    const eraList = [];
-    items.forEach(it => { if (!eraList.includes(it.v)) eraList.push(it.v); });
-    const seriesRead = readCountFor(items);
-    const seriesPct = items.length ? Math.round((seriesRead / items.length) * 100) : 0;
-    pageArea.innerHTML = `
-      <header class="page-head">
-        <p class="page-kicker">${esc(eraList.join(" · "))}</p>
-        <h1 class="page-title">${esc(name)}</h1>
-        <p class="page-lede">${items.length} issues, ${meta.first.d} to ${meta.last.d}. Read in cover-date order, or filter the list below.</p>
-        <dl class="head-figures">
-          <div><dt>Issues</dt><dd>${items.length}</dd></div>
-          <div><dt>First</dt><dd>#${esc(items[0].i)} · ${esc(items[0].d)}</dd></div>
-          <div><dt>Latest</dt><dd>#${esc(items[items.length - 1].i)} · ${esc(items[items.length - 1].d)}</dd></div>
-        </dl>
-        <div class="series-progress" aria-label="Series reading progress">
-          <div class="sp-head"><span>Series progress</span><span id="spLabel">${seriesRead} of ${items.length} read</span></div>
-          <div class="sp-track"><i id="spFill" style="width:${seriesPct}%"></i></div>
-        </div>
-        <div class="series-actions">
-          <button class="ghost-btn" id="addSeriesList" type="button">Add all ${items.length} issues to a list</button>
-        </div>
-      </header>
-    `;
-    currentSeriesProgress = { items, fillEl: document.getElementById("spFill"), labelEl: document.getElementById("spLabel") };
-    const addSeriesBtn = document.getElementById("addSeriesList");
-    if (addSeriesBtn) addSeriesBtn.addEventListener("click", () => {
-      addToListDialog(items.map(it => ({ series: it.series, i: it.i })));
-    });
-    const listContainer = document.createElement("div");
-    const basePathForModal = (item) => buildPath("series", { seriesName: name, issue: item.i });
-    const { bar, state } = makeToolbar(items, params, true, (newState) => {
-      renderIssueListWithPaging(listContainer, applyFiltersAndSort(items, newState), false, basePathForModal, null);
-    });
-    pageArea.appendChild(bar);
-    pageArea.appendChild(listContainer);
-    renderIssueListWithPaging(listContainer, applyFiltersAndSort(items, state), false, basePathForModal, modalIssue);
-  });
-}
-
-function renderAll(params, deepLink, token) {
-  modalReturnPath = "/all";
-  setSEO({
-    title: "Full Chronological Order — The Long Box",
-    description: "Every Marvel Comics issue in real publication order, all series interleaved month by month, from Fantastic Four #1 (1961) to the latest catalogued issue.",
-    path: "/all",
-  });
-  if (!ALL_CACHE.issues) {
-    skeletonListPage("Cover-date order", "The full reading order",
-      `${MANIFEST.issueCount.toLocaleString("en-US")} issues across ${MANIFEST.seriesCount} series. Loading by era...`);
-  }
-  return loadAllIssues().then(items => {
-    if (token !== routeToken) return;
-    pageArea.removeAttribute("aria-busy");
-    const state = readStateFromParams(params);
-    pageArea.innerHTML = `
-      <header class="page-head">
-        <p class="page-kicker">Cover-date order &middot; every series interleaved</p>
-        <h1 class="page-title">The full reading order</h1>
-        <p class="page-lede">Every catalogued issue, sorted by the month it hit the stands. ${items.length.toLocaleString("en-US")} issues across ${MANIFEST.seriesCount.toLocaleString("en-US")} series.</p>
-      </header>
-      ${timelineStrip(items, state.year)}
-      <p class="timeline-jump"><a class="text-link" href="/timeline" data-link>Open the year-by-year timeline &rarr;</a></p>
-    `;
-    const listContainer = document.createElement("div");
-    const basePathForModal = (item) => "/all/" + slugify(item.series) + "/" + encodeURIComponent(item.i);
-    const { bar, state: barState } = makeToolbar(items, params, true, (newState) => {
-      renderIssueListWithPaging(listContainer, applyFiltersAndSort(items, newState), true, basePathForModal, null);
-    });
-    pageArea.appendChild(bar);
-    pageArea.appendChild(listContainer);
-    renderIssueListWithPaging(listContainer, applyFiltersAndSort(items, barState), true, basePathForModal, null);
-
-    if (params.get("focus") === "search") {
-      const input = bar.querySelector("#tbSearch");
-      if (input) setTimeout(() => input.focus(), 50);
-    }
-
-    if (deepLink) {
-      const filtered = applyFiltersAndSort(items, barState);
-      const idx = filtered.findIndex(it => it.series === deepLink.series && it.i === deepLink.issue);
-      if (idx >= 0) openModalAt(filtered, idx, basePathForModal);
-    }
-  });
-}
-
-function renderAllOrModal(params, token) {
-  const path = window.location.pathname.replace(/\/+$/, "");
-  const segs = path.split("/").filter(Boolean);
-  let deepLink = null;
-  if (segs.length >= 3) {
-    const seriesName = unslug(segs[1]);
-    if (seriesName) deepLink = { series: seriesName, issue: decodeURIComponent(segs[2]) };
-  }
-  return renderAll(params, deepLink, token);
-}
-
-function renderAbout() {
-  modalReturnPath = "/about";
-  setSEO({
-    title: "About — The Long Box (Marvel Comics Reading Order)",
-    description: "The Long Box is a fan-made Marvel Comics reading order guide, covering Earth-616 from 1961 to 2026, with the Ultimate Universe, What If, and beyond planned as it grows.",
-    path: "/about",
-  });
-
-  const impRows = [
-    ["Essential", "Core to Marvel Universe continuity &mdash; origin stories, major first appearances, foundational events."],
-    ["Major", "Significant continuity impact &mdash; key villain debuts, major status-quo shifts, crossover chapters."],
-    ["Recommended", "Enjoyable and continuity-relevant, not strictly required."],
-    ["Semi Optional", "Minor continuity relevance; safe to skip without losing the throughline."],
-    ["Optional", "Standalone or minor stories with little lasting impact."],
-    ["Reference Only", "Included for completeness; largely irrelevant to ongoing continuity."],
-  ];
-  const tagRows = [
-    ["Origin", "The character's origin story is told or retold."],
-    ["First Appearance", "A character, team, or concept appears for the first time."],
-    ["Major Villain Debut", "A recurring antagonist's first appearance."],
-    ["Team Formation", "A team is formed, reformed, or its roster changes significantly."],
-    ["Crossover", "Story spans multiple series or issues."],
-    ["Major Event", "Part of a line-wide crossover event."],
-    ["Character Death", "A named character dies."],
-    ["Character Return", "A previously absent character reappears."],
-    ["Costume Change", "A significant costume or identity change."],
-    ["Status Quo Change", "A lasting change to a character's or team's situation."],
-    ["Final Issue", "The last issue of a volume/series before cancellation, retitling, or renumbering."],
-    ["Series Rename", "A title is renamed or relaunched."],
-    ["Annual", "An Annual-format issue."],
-    ["Tie In", "A tie-in issue necessary to follow a crossover event."],
-    ["Number One Issue", "A #1 issue (new series, relaunch, or renumbering)."],
-  ];
-
-  pageArea.innerHTML = `
-    <header class="page-head">
-      <p class="page-kicker">About this project</p>
-      <h1 class="page-title">About The Long Box</h1>
-      <p class="page-lede">A hand-curated Marvel Comics reading order guide, growing one era at a time.</p>
-    </header>
-
-    <section class="about-box">
-      <h2>What is The Long Box?</h2>
-      <p>The Long Box is a complete, publication-order <strong>Marvel Comics reading guide</strong>. The goal is a single, unambiguous <strong>comic book reading order</strong> for the whole of Marvel's published history — not just one corner of it. Right now that means <strong>Earth-616</strong>, the primary continuity where nearly every classic Marvel story unfolds: from <em>Fantastic Four</em> #1 in November 1961 through 2026, every issue of every series is catalogued here, alongside its era, key issues, writers, and tags. Earth-616 is the starting point, not the ceiling — see "A Note on Scope" below for where this is headed.</p>
-    </section>
-
-    <section class="about-box">
-      <h2>Why This Guide Exists</h2>
-      <p>Marvel's shared universe is one of the great achievements of modern storytelling — and also one of the most intimidating to approach. Between crossovers, tie-ins, character debuts, and status-quo shifts, the natural question "where do I start?" often has no obvious answer. The Long Box exists to make that answer plain: read every issue in the order it was originally published, and let Marvel's <strong>publication order</strong> reveal the shared world as its readers first experienced it.</p>
-      <p>This site is a fan-made project. It exists to celebrate the writers, artists, and editors who built these universes, and to help readers navigate a <strong>comic book timeline</strong> without needing spreadsheets, forum threads, or half-broken wiki pages.</p>
-    </section>
-
-    <section class="about-box">
-      <h2>How To Use The Long Box</h2>
-      <ul>
-        <li><strong>Browse by series.</strong> Every series currently catalogued has its own page with a full <strong>comic chronology</strong>, writer runs, and key-issue markers.</li>
-        <li><strong>Read in publication order.</strong> The <em>Full Chronological Order</em> view interleaves every series month by month — the closest thing to reading Marvel the way its earliest fans did.</li>
-        <li><strong>Search universally.</strong> The search box understands series names, issue numbers, years, eras, writers, keywords, and even partial phrases or shorthand. Try "Stan Lee", "x men 1963", "asm", or "doom".</li>
-        <li><strong>Filter by importance and writer.</strong> Every issue is tagged Essential, Major, Recommended, Semi Optional, Optional, or Reference Only, and you can select several tiers or eras at once — so you can plan the <strong>reading path</strong> that fits your time.</li>
-        <li><strong>Track your progress.</strong> Tap the marker on any issue to record it as read. Your progress lives in this browser and never leaves it.</li>
-      </ul>
-    </section>
-
-    <section class="about-box">
-      <h2>What Do The Importance Tiers Mean?</h2>
-      <p>Every issue is rated on how important it is to the overall storyline, so you can choose how deep to go:</p>
-      <table class="about-table">
-        ${impRows.map(([k, v]) => `<tr><td class="about-table-key">${k}</td><td>${v}</td></tr>`).join("")}
-      </table>
-    </section>
-
-    <section class="about-box">
-      <h2>What Do The Event Tags Mean?</h2>
-      <p>Issues can carry one or more tags marking what kind of moment they are:</p>
-      <table class="about-table">
-        ${tagRows.map(([k, v]) => `<tr><td class="about-table-key">${k}</td><td>${v}</td></tr>`).join("")}
-      </table>
-    </section>
-
-    <section class="about-box">
-      <h2>Eras Covered So Far</h2>
-      <p>The archive currently covers ${MANIFEST.eras.length} publication eras of Earth-616, ${MANIFEST.issueCount.toLocaleString("en-US")} issues in all:</p>
-      <ul>
-        ${MANIFEST.eras.map(era => {
-          const r = eraRange(era.name);
-          return `<li><strong>${esc(era.name)} (${esc(r.from)} &ndash; ${esc(r.to)}).</strong> ${ERA_NOTES[era.name] || ""} ${eraCount(era.name)} issues.</li>`;
-        }).join("")}
-      </ul>
-    </section>
-
-    <section class="about-box">
-      <h2>What a Good Reading Path Looks Like</h2>
-      <p>There is no single correct <strong>Marvel reading path</strong>, but a common approach is to start with <em>Fantastic Four</em> and <em>Amazing Spider-Man</em>, then let the crossovers pull you outward. Follow the "Essential" badge to hit every landmark first appearance, origin, and <strong>Marvel event</strong>; return later for the Recommended and Semi Optional issues that fill in the texture. For a purist experience, use <em>Full Chronological Order</em> and read one month at a time.</p>
-    </section>
-
-    <section class="about-box">
-      <h2>A Note on Scope</h2>
-      <p>The Long Box is being built one era at a time, in order, rather than all at once — depth and accuracy first, breadth after. Earth-616 now runs from the Silver Age through the Modern Age, and the newest volume is still being filled in issue by issue. The plan from here runs outward: the <strong>Ultimate Universe</strong>, <strong>What If</strong> and other alternate realities, and eventually — further down the road — other publishers and comic universes beyond Marvel. Earth-616 is where this guide starts, not where the idea of it ends.</p>
-      <p>This site is not affiliated with Marvel Entertainment or any publisher. All character names, series titles, and trademarks belong to their respective owners. The Long Box is a fan-made educational and archival resource created out of love for comics.</p>
-    </section>
-  `;
-}
-
-function makeIndexRow(title, desc, href) {
-  const a = document.createElement("a");
-  a.href = href;
-  a.setAttribute("data-link", "");
-  a.className = "index-row";
-  a.innerHTML = `<span class="index-row-title">${title}</span><span class="index-row-desc">${desc}</span><span class="index-row-arrow" aria-hidden="true">&rarr;</span>`;
-  return a;
-}
-
-function renderExplore(token) {
-  modalReturnPath = "/";
-  setSEO({
-    title: "Explore the Marvel Archive — The Long Box",
-    description: "Discover comics by era, series, and year. Browse the complete publication order — currently Marvel's Earth-616 — jump into a reading path, or find a random classic issue.",
-    path: "/",
-  });
-  if (!ALL_CACHE.issues) skeletonExplorePage();
-
-  return loadAllIssues().then(allItems => {
-    if (token !== routeToken) return;
-    pageArea.removeAttribute("aria-busy");
-    const years = Array.from(new Set(allItems.map(i => i.y))).sort((a, b) => a - b);
-    const totalComics = allItems.length;
-
-    const FLAGSHIP = ["Fantastic Four", "Amazing Spider-Man", "Avengers", "Thor", "Iron Man",
-      "X-Men", "Captain America", "Incredible Hulk", "Daredevil"].filter(n => SERIES_META[n]);
-
-    const READING_PATHS = [
-      { label: "Start with Fantastic Four", series: "Fantastic Four" },
-      { label: "Start with Amazing Spider-Man", series: "Amazing Spider-Man" },
-      { label: "Start with X-Men", series: "X-Men" },
-      { label: "Start with Avengers", series: "Avengers" },
-    ].filter(p => SERIES_META[p.series]);
-
-    const latestIssue = allItems[allItems.length - 1];
-
-    pageArea.innerHTML = `
-      <section class="hero">
-        <p class="page-kicker">Earth-616 &middot; ${years[0]}&ndash;${years[years.length - 1]} &middot; ${totalComics.toLocaleString("en-US")} issues</p>
-        <h1 class="hero-title">Every issue.<br><em>In the order it hit the stands.</em></h1>
-        <p class="hero-lede">A reading order for Marvel's main continuity, from <em>Fantastic Four</em> #1 in 1961 to the present archive year. Search the whole catalogue, or start with a series, a year or a decade.</p>
-        <div class="hero-search" id="exploreHeroSearch">
-          <input type="text" id="exploreSearchInput" placeholder="Series, issue number, year or writer" autocomplete="off" aria-label="Search the archive" aria-controls="exploreSearchResults">
-          <div class="hero-search-results" id="exploreSearchResults" hidden></div>
-        </div>
-        <dl class="head-figures hero-figures">
-          <div><dt>Issues</dt><dd>${totalComics.toLocaleString("en-US")}</dd></div>
-          <div><dt>Series</dt><dd>${MANIFEST.seriesCount.toLocaleString("en-US")}</dd></div>
-          <div><dt>First</dt><dd>${esc(MANIFEST.firstDate)}</dd></div>
-          <div><dt>Latest</dt><dd>${esc(MANIFEST.lastDate)}</dd></div>
-        </dl>
-      </section>
-
-      <section class="section" aria-labelledby="timelineH">
-        <h2 id="timelineH" class="section-title">Cover-date timeline</h2>
-        <p class="section-note">Issue counts by era. Each band opens that era in the full reading order.</p>
-        ${eraTimeline()}
-      </section>
-
-      <div class="split">
-        <section class="section" aria-labelledby="seriesH">
-          <h2 id="seriesH" class="section-title">Start a series</h2>
-          <div class="index-list" id="browseSeriesGrid"></div>
-          <a class="text-link" href="/browse" data-link>All ${MANIFEST.seriesCount} series &rarr;</a>
-        </section>
-
-        <section class="section" aria-labelledby="pathsH">
-          <h2 id="pathsH" class="section-title">Reading paths</h2>
-          <div class="index-list" id="readingPathsGrid"></div>
-        </section>
-      </div>
-
-      <section class="section" aria-labelledby="yearH">
-        <h2 id="yearH" class="section-title">Browse by year</h2>
-        <div class="year-grid" id="browseYearGrid"></div>
-      </section>
-
-      <section class="section" aria-labelledby="randomH">
-        <h2 id="randomH" class="section-title">Random issue</h2>
-        <div id="randomDiscoveryBox"></div>
-      </section>
-
-      <section class="section" aria-labelledby="quickH">
-        <h2 id="quickH" class="section-title">Quick access</h2>
-        <div class="quick-links" id="quickAccessGrid"></div>
-      </section>
-    `;
-
-    // ---- Series index rows ----
-    const seriesGrid = document.getElementById("browseSeriesGrid");
-    FLAGSHIP.forEach(name => {
-      const meta = SERIES_META[name];
-      seriesGrid.appendChild(makeIndexRow(esc(name), `${meta.count} issues &middot; ${meta.first.y}&ndash;${meta.last.y}`,
-        buildPath("series", { seriesName: name })));
-    });
-
-    // ---- Reading paths ----
-    const rpGrid = document.getElementById("readingPathsGrid");
-    READING_PATHS.forEach(p => {
-      const first = allItems.find(it => it.series === p.series);
-      rpGrid.appendChild(makeIndexRow(esc(p.label),
-        first ? `Begin at #${esc(first.i)} &middot; ${esc(first.d)}` : "Open the series",
-        buildPath("series", { seriesName: p.series, issue: first ? first.i : null })));
-    });
-    rpGrid.appendChild(makeIndexRow("Classic Marvel", "Every Essential issue, all eras.", "/all?imp=Essential"));
-    rpGrid.appendChild(makeIndexRow("Latest added", "The most recent issue in the archive.",
-      "/all/" + slugify(latestIssue.series) + "/" + encodeURIComponent(latestIssue.i)));
-
-    // ---- Years ----
-    const yearGrid = document.getElementById("browseYearGrid");
-    const counts = new Map();
-    allItems.forEach(it => counts.set(it.y, (counts.get(it.y) || 0) + 1));
-    years.forEach(y => {
-      const a = document.createElement("a");
-      a.href = "/all?year=" + y;
-      a.setAttribute("data-link", "");
-      a.className = "year-chip";
-      a.innerHTML = `<span>${y}</span><em>${counts.get(y)}</em>`;
-      yearGrid.appendChild(a);
-    });
-
-    // ---- Random ----
-    const randomBox = document.getElementById("randomDiscoveryBox");
-    function drawRandom() {
-      const pick = allItems[Math.floor(Math.random() * allItems.length)];
-      const enr = enrichmentFor(pick);
-      randomBox.innerHTML = `
-        <div class="issue-card random-card" id="randomCard">
-          <div class="issue-rail"><span class="issue-year">${esc(pick.y)}</span><span class="issue-month">${esc(monthShort(pick.d))}</span></div>
-          <div class="issue-main">
-            <div class="issue-head">
-              <span class="issue-series-tag">${esc(pick.series)}</span><span class="issue-num">#${esc(pick.i)}</span>
-              <span class="issue-date">${esc(pick.d)} &middot; ${esc(pick.v)}</span>
-            </div>
-            ${enr && enr.s ? `<p class="issue-summary">${esc(enr.s)}</p>` : ""}
-            <div class="issue-tags">
-              ${pick.sy ? `<span class="tag-pill">Story yr ${esc(pick.sy)}</span>` : ""}
-              ${enr && enr.w ? `<span class="tag-pill tag-writer">${esc(enr.w)}</span>` : ""}
-              ${tagList(pick.tags).map(t => `<span class="tag-pill">${esc(t)}</span>`).join("")}
-            </div>
-          </div>
-          <div class="issue-side"><span class="imp-badge ${impClass(pick.imp)}">${esc(pick.imp)}</span></div>
-        </div>
-        <button class="ghost-btn" id="shuffleBtn" type="button">Pick another</button>
-      `;
-      document.getElementById("randomCard").addEventListener("click", () => {
-        openModalAt([pick], 0, (item) => "/all/" + slugify(item.series) + "/" + encodeURIComponent(item.i));
-      });
-      document.getElementById("shuffleBtn").addEventListener("click", drawRandom);
-    }
-    drawRandom();
-
-    // ---- Quick access ----
-    const qaGrid = document.getElementById("quickAccessGrid");
-    const QUICK = [
-      { label: "Full reading order", href: "/all" },
-      { label: "Timeline by year", href: "/timeline" },
-      { label: "Creators", href: "/creators" },
-      { label: "Event guides", href: "/events" },
-      { label: "Reading paths", href: "/paths" },
-      { label: "My lists", href: "/lists" },
-      { label: "Series index", href: "/browse" },
-      { label: "Search the archive", href: "/all?focus=search" },
-      { label: "Essentials only", href: "/all?imp=Essential" },
-    ];
-    QUICK.forEach(q => {
-      const a = document.createElement("a");
-      a.href = q.href;
-      a.setAttribute("data-link", "");
-      a.className = "quick-link";
-      a.textContent = q.label;
-      qaGrid.appendChild(a);
-    });
-
-    // ---- Hero search ----
-    const heroInput = document.getElementById("exploreSearchInput");
-    const heroResults = document.getElementById("exploreSearchResults");
-    let heroDebounce;
-
-    function closeHeroResults() {
-      heroResults.hidden = true;
-      heroResults.innerHTML = "";
-    }
-
-    function drawHeroResults(query) {
-      const q = query.trim();
-      if (q.length < 2) { closeHeroResults(); return; }
-      const hits = searchItems(q, allItems).sort((a, b) => b.score - a.score);
-      heroResults.hidden = false;
-      if (!hits.length) {
-        heroResults.innerHTML = `<p class="hero-result-empty">No issue matches &ldquo;${esc(q)}&rdquo;.</p>`;
-        return;
-      }
-      heroResults.innerHTML = hits.slice(0, 8).map(({ r }) => {
-        const item = allItems.find(x => x.series === r.series && x.i === r.i);
-        const enr = item ? enrichmentFor(item) : getEnrichment(r.series, r.i);
-        const sum = enr && enr.s ? enr.s : "";
-        return `<a class="hero-result" href="/all/${slugify(r.series)}/${encodeURIComponent(r.i)}" data-link>
-          <span class="hero-result-main">
-            <span class="hero-result-series">${esc(r.series)} <b>#${esc(r.i)}</b></span>
-            <span class="hero-result-meta">${esc(item ? item.d : "")} &middot; ${esc(item ? item.v : "")}</span>
-            ${sum ? `<span class="hero-result-sum">${esc(sum)}</span>` : ""}
-          </span>
-        </a>`;
-      }).join("") +
-        `<a class="hero-result-all" href="/all?q=${encodeURIComponent(q)}" data-link>See all ${hits.length} matches &rarr;</a>`;
-    }
-
-    heroInput.addEventListener("input", (e) => {
-      clearTimeout(heroDebounce);
-      const val = e.target.value;
-      heroDebounce = setTimeout(() => drawHeroResults(val), 160);
-    });
-    heroInput.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") { heroInput.value = ""; closeHeroResults(); }
-      if (e.key === "Enter") {
-        const first = heroResults.querySelector("a.hero-result");
-        if (first) { e.preventDefault(); navigate(first.getAttribute("href")); }
-      }
-    });
-    if (!window.__heroOutsideClick) {
-      window.__heroOutsideClick = true;
-      document.addEventListener("click", (e) => {
-        const box = document.getElementById("exploreHeroSearch");
-        const res = document.getElementById("exploreSearchResults");
-        if (box && res && !box.contains(e.target)) { res.hidden = true; res.innerHTML = ""; }
-      });
-    }
-  });
-}
-
-function renderNotFound() {
-  setSEO({ title: "Page Not Found — The Long Box", description: "This page could not be found.", path: "/" });
-  pageArea.innerHTML = `
-    <header class="page-head">
-      <p class="page-kicker">404</p>
-      <h1 class="page-title">Not in the archive</h1>
-      <p class="page-lede">That series or page does not exist. <a class="text-link" href="/" data-link>Go to the front page</a> or <a class="text-link" href="/browse" data-link>browse all series</a>.</p>
-    </header>
-  `;
-}
-
-// ---------- Command box (Ctrl/Cmd+K) ----------
+// ---------- Overlay stack, inert and focus trap ----------
+let listDialogEl = null;
 let cmdkEl = null;
-let cmdkInput = null;
-let cmdkResults = null;
-let cmdkEntries = [];
-let cmdkActive = 0;
-let cmdkTrigger = null;
-let cmdkIssues = null;
-let cmdkLoading = false;
-
-function initCommandPalette() {
-  if (cmdkEl) return;
-  const el = document.createElement("div");
-  el.className = "cmdk";
-  el.id = "cmdk";
-  el.innerHTML = `
-    <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="Jump to a series or issue">
-      <label class="visually-hidden" for="cmdkInput">Jump to a series or issue</label>
-      <input class="cmdk-input" id="cmdkInput" type="text" autocomplete="off" spellcheck="false" placeholder="Jump to a series or issue">
-      <div class="cmdk-results" id="cmdkResults" role="listbox" aria-label="Matches"></div>
-      <p class="cmdk-hint">&uarr; &darr; move &middot; Enter open &middot; Esc close</p>
-    </div>`;
-  document.body.appendChild(el);
-  cmdkEl = el;
-  cmdkInput = el.querySelector("#cmdkInput");
-  cmdkResults = el.querySelector("#cmdkResults");
-
-  cmdkInput.addEventListener("input", () => drawCommandResults(cmdkInput.value));
-  cmdkInput.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); moveCommandActive(1); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); moveCommandActive(-1); }
-    else if (e.key === "Enter") {
-      e.preventDefault();
-      const entry = cmdkEntries[cmdkActive];
-      if (entry) chooseCommandEntry(entry);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      closeCommandBox();
-    }
+const OVERLAY_STACK = [];
+function topOverlay() { return OVERLAY_STACK.length ? OVERLAY_STACK[OVERLAY_STACK.length - 1].el : null; }
+function syncInert() {
+  const top = topOverlay();
+  const blocks = [siteHeader, pageArea, siteFooter, scrollTopBtn, siteDrawer, modalOverlay, listDialogEl, cmdkEl];
+  blocks.forEach(el => {
+    if (!el) return;
+    if (el === top) el.removeAttribute("inert");
+    else if (top) el.setAttribute("inert", "");
+    else el.removeAttribute("inert");
   });
-  cmdkResults.addEventListener("click", (e) => {
-    const row = e.target.closest("[data-index]");
-    if (!row) return;
-    const entry = cmdkEntries[Number(row.getAttribute("data-index"))];
-    if (entry) chooseCommandEntry(entry);
-  });
-  el.addEventListener("click", (e) => { if (e.target === el) closeCommandBox(); });
-  const searchBtn = document.getElementById("searchBtn");
-  if (searchBtn) searchBtn.addEventListener("click", () => openCommandBox(searchBtn));
-  document.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
-      e.preventDefault();
-      if (cmdkEl.classList.contains("open")) closeCommandBox(); else openCommandBox(document.activeElement);
-    }
-  });
+  const drawerOpen = siteDrawer.classList.contains("open");
+  siteDrawer.setAttribute("aria-hidden", drawerOpen ? "false" : "true");
+  if (!drawerOpen) siteDrawer.setAttribute("inert", "");
+  drawerScrim.hidden = !drawerOpen;
+}
+function pushOverlay(el) {
+  const i = OVERLAY_STACK.findIndex(o => o.el === el);
+  if (i >= 0) OVERLAY_STACK.splice(i, 1);
+  OVERLAY_STACK.push({ el });
+  syncInert();
+}
+function popOverlay(el) {
+  const i = OVERLAY_STACK.findIndex(o => o.el === el);
+  if (i >= 0) OVERLAY_STACK.splice(i, 1);
+  syncInert();
+}
+function focusables(container) {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+    .filter(el => !el.hidden && el.getClientRects().length > 0);
+}
+function trapTab(e, container) {
+  if (e.key !== "Tab") return;
+  const list = focusables(container);
+  if (!list.length) { e.preventDefault(); if (container && container.focus) container.focus(); return; }
+  const first = list[0], last = list[list.length - 1];
+  if (e.shiftKey && (document.activeElement === first || document.activeElement === container)) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 }
 
-function openCommandBox(trigger) {
-  if (!cmdkEl) return;
-  cmdkTrigger = trigger || document.activeElement;
-  cmdkEl.classList.add("open");
-  cmdkInput.value = "";
-  cmdkActive = 0;
-  drawCommandResults("");
-  cmdkInput.focus();
-  if (!cmdkIssues && !cmdkLoading) {
-    cmdkLoading = true;
-    loadAllIssues().then(items => {
-      cmdkIssues = items;
-      cmdkLoading = false;
-      if (cmdkEl.classList.contains("open")) drawCommandResults(cmdkInput.value);
-    }).catch(() => { cmdkLoading = false; });
+// ---------- Drawer menu ----------
+let drawerTrigger = null;
+function openDrawer(trigger) {
+  if (siteDrawer.classList.contains("open")) return;
+  drawerTrigger = trigger || document.activeElement;
+  siteDrawer.classList.add("open");
+  menuToggle.setAttribute("aria-expanded", "true");
+  menuToggle.setAttribute("aria-label", "Close menu");
+  pushOverlay(siteDrawer);
+  setTimeout(() => { if (drawerClose) drawerClose.focus(); }, 40);
+}
+function closeDrawer(returnFocus) {
+  if (!siteDrawer.classList.contains("open")) return;
+  siteDrawer.classList.remove("open");
+  menuToggle.setAttribute("aria-expanded", "false");
+  menuToggle.setAttribute("aria-label", "Open menu");
+  popOverlay(siteDrawer);
+  if (returnFocus !== false && drawerTrigger && document.contains(drawerTrigger) && drawerTrigger.focus) {
+    drawerTrigger.focus();
   }
-}
-function closeCommandBox() {
-  if (!cmdkEl) return;
-  cmdkEl.classList.remove("open");
-  if (cmdkTrigger && typeof cmdkTrigger.focus === "function") cmdkTrigger.focus();
-}
-function seriesMatches(q) {
-  const needle = q.toLowerCase();
-  const starts = [];
-  const contains = [];
-  for (const name of seriesNames) {
-    const low = name.toLowerCase();
-    if (low.startsWith(needle)) starts.push(name);
-    else if (low.includes(needle)) contains.push(name);
-    if (starts.length >= 5) break;
-  }
-  return starts.concat(contains).slice(0, 5);
-}
-function drawCommandResults(rawQuery) {
-  if (!cmdkResults) return;
-  const q = rawQuery.trim();
-  const entries = [];
-  const seriesList = q ? seriesMatches(q) : seriesNames.slice(0, 8);
-  seriesList.forEach(name => {
-    const meta = SERIES_META[name];
-    entries.push({ type: "series", name, meta });
-  });
-  if (q.length >= 2 && cmdkIssues) {
-    searchItems(q, cmdkIssues)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 8)
-      .forEach(({ r }) => {
-        const item = cmdkIssues.find(it => it.series === r.series && it.i === r.i);
-        if (item) entries.push({ type: "issue", item });
-      });
-  }
-  cmdkEntries = entries;
-  cmdkActive = entries.length ? Math.min(cmdkActive, entries.length - 1) : 0;
-  if (!entries.length) {
-    cmdkResults.innerHTML = q && !cmdkIssues && cmdkLoading
-      ? `<p class="cmdk-empty">Searching issues&hellip;</p>`
-      : `<p class="cmdk-empty">No match for &ldquo;${esc(q)}&rdquo;.</p>`;
-    return;
-  }
-  cmdkResults.innerHTML = entries.map((entry, i) => {
-    if (entry.type === "series") {
-      const m = entry.meta || {};
-      return `<a class="cmdk-result${i === cmdkActive ? " is-active" : ""}" data-index="${i}" href="/series/${slugify(entry.name)}" role="option" aria-selected="${i === cmdkActive}">
-        <span class="cmdk-type">Series</span>
-        <span class="cmdk-name">${esc(entry.name)}</span>
-        <span class="cmdk-meta">${m.count ? m.count.toLocaleString() + " issues" : ""}</span>
-      </a>`;
-    }
-    const it = entry.item;
-    return `<a class="cmdk-result${i === cmdkActive ? " is-active" : ""}" data-index="${i}" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" role="option" aria-selected="${i === cmdkActive}">
-      <span class="cmdk-type">Issue</span>
-      <span class="cmdk-name">${esc(it.series)} <b>#${esc(it.i)}</b></span>
-      <span class="cmdk-meta">${esc(it.d)}</span>
-    </a>`;
-  }).join("");
-}
-function moveCommandActive(delta) {
-  if (!cmdkEntries.length) return;
-  cmdkActive = (cmdkActive + delta + cmdkEntries.length) % cmdkEntries.length;
-  cmdkResults.querySelectorAll("[data-index]").forEach(row => {
-    const on = Number(row.getAttribute("data-index")) === cmdkActive;
-    row.classList.toggle("is-active", on);
-    row.setAttribute("aria-selected", String(on));
-    if (on) row.scrollIntoView({ block: "nearest" });
-  });
-}
-function chooseCommandEntry(entry) {
-  closeCommandBox();
-  if (entry.type === "series") navigate(buildPath("series", { seriesName: entry.name }));
-  else navigate("/all/" + slugify(entry.item.series) + "/" + encodeURIComponent(entry.item.i));
-}
-
-// ---------- Stats page ----------
-function renderStats(token) {
-  modalReturnPath = "/stats";
-  setSEO({
-    title: "Archive statistics — The Long Box",
-    description: "Issue counts, cover-date span, issues per decade and year, top writers and top series in The Long Box Marvel Earth-616 reading order.",
-    path: "/stats",
-  });
-  skeletonSimplePage("Statistics", "Where you are", "Counting every issue and filing the numbers.", 8);
-  return loadAllIssues().then(items => {
-    if (token !== routeToken) return;
-    pageArea.removeAttribute("aria-busy");
-    const readCount = readCountFor(items);
-    const lastRead = lastReadIssue();
-
-    const decades = [];
-    for (let d = 1960; d <= 2020; d += 10) {
-      const count = items.filter(it => it.y >= d && it.y <= d + 9).length;
-      if (count) decades.push({ label: d + "s", count });
-    }
-    const yearCounts = new Map();
-    items.forEach(it => yearCounts.set(it.y, (yearCounts.get(it.y) || 0) + 1));
-    const years = [...yearCounts.entries()].sort((a, b) => a[0] - b[0]);
-
-    const writerCounts = new Map();
-    items.forEach(it => {
-      const enr = enrichmentFor(it);
-      if (!enr || !enr.w) return;
-      String(enr.w).split(/\s*,\s*/).forEach(name => {
-        const clean = name.trim();
-        if (clean) writerCounts.set(clean, (writerCounts.get(clean) || 0) + 1);
-      });
-    });
-    const topWriters = [...writerCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20);
-    const topSeries = MANIFEST.series.slice().sort((a, b) => b.count - a.count).slice(0, 20);
-
-    const maxDecade = Math.max(...decades.map(d => d.count));
-    const maxYear = years.reduce((m, y) => Math.max(m, y[1]), 0);
-    const readPct = items.length ? (readCount / items.length) * 100 : 0;
-
-    const barRow = (label, count, max) => `
-      <div class="bar-row">
-        <span>${esc(label)}</span>
-        <span class="bar-track"><span class="bar-fill" style="width:${Math.max(1, Math.round((count / max) * 100))}%"></span></span>
-        <span class="bar-value">${count.toLocaleString()}</span>
-      </div>`;
-
-    pageArea.innerHTML = `
-      <header class="page-head">
-        <p class="page-kicker">Statistics</p>
-        <h1 class="page-title">Where you are</h1>
-        <p class="page-lede">Every number below comes from the archive files themselves, counted when this page loads. No estimates.</p>
-      </header>
-      <dl class="stat-block-summary">
-        <div class="stat-cell"><dt>Issues</dt><dd>${items.length.toLocaleString()}</dd><span class="stat-sub">in reading order</span></div>
-        <div class="stat-cell"><dt>Series</dt><dd>${MANIFEST.series.length.toLocaleString()}</dd><span class="stat-sub">titles in the archive</span></div>
-        <div class="stat-cell"><dt>Cover dates</dt><dd>${esc(MANIFEST.firstDate || "1961")} &ndash; ${esc(MANIFEST.lastDate || "2026")}</dd><span class="stat-sub">first to last issue</span></div>
-        <div class="stat-cell"><dt>Writers</dt><dd>${writerCounts.size.toLocaleString()}</dd><span class="stat-sub">distinct credited names</span></div>
-      </dl>
-
-      <section class="bar-section">
-        <h2 class="section-title">Issues per decade</h2>
-        <div class="bar-list">${decades.map(d => barRow(d.label, d.count, maxDecade)).join("")}</div>
-      </section>
-
-      <section class="bar-section">
-        <h2 class="section-title">Issues per year</h2>
-        <div class="bar-grid">${years.map(([y, c]) => barRow(String(y), c, maxYear)).join("")}</div>
-      </section>
-
-      <div class="split">
-        <section>
-          <h2 class="section-title">Top 20 writers</h2>
-          <div class="rank-list">${topWriters.map(([name, count], i) => `
-            <div class="rank-row"><span class="rank-num">${String(i + 1).padStart(2, "0")}</span><span class="rank-name">${esc(name)}</span><span class="rank-value">${count.toLocaleString()}</span></div>`).join("")}</div>
-        </section>
-        <section>
-          <h2 class="section-title">Top 20 series</h2>
-          <div class="rank-list">${topSeries.map((s, i) => `
-            <div class="rank-row"><span class="rank-num">${String(i + 1).padStart(2, "0")}</span><span class="rank-name"><a href="/series/${s.slug}" data-link>${esc(s.name)}</a></span><span class="rank-value">${s.count.toLocaleString()}</span></div>`).join("")}</div>
-        </section>
-      </div>
-
-      <section class="bar-section" style="margin-top:34px">
-        <h2 class="section-title">Your reading</h2>
-        <div class="read-summary">
-          <p>Read marks are stored in this browser only. They are not sent anywhere.</p>
-          <div class="read-figure">${readCount.toLocaleString()} / ${items.length.toLocaleString()}</div>
-          <div class="read-track"><i style="width:${readPct.toFixed(1)}%"></i></div>
-          <p style="margin-top:10px">${readCount ? readPct.toFixed(1) + "% of the archive marked read." : "No issues marked read yet. Use the check box on any issue row."}</p>
-          <p class="last-read">${lastRead
-            ? `Last read: <a class="text-link" href="/all/${slugify(lastRead.series)}/${encodeURIComponent(lastRead.i)}" data-link>${esc(lastRead.series)} #${esc(lastRead.i)}</a>`
-            : "Last read: none yet."}</p>
-        </div>
-      </section>
-    `;
-  });
-}
-
-// ---------- Where to start ----------
-function renderStart(token) {
-  modalReturnPath = "/start";
-  setSEO({
-    title: "Where to start — The Long Box",
-    description: "Six guided entry points into the Marvel Earth-616 reading order, with real issue links: 1961, the Bronze Age, the biggest events, a modern #1, a short run and the newest issues.",
-    path: "/start",
-  });
-  skeletonSimplePage("Where to start", "Pick an entry point", "Loading the archive to find real issues to start from.", 6);
-  return loadAllIssues().then(items => {
-    if (token !== routeToken) return;
-    pageArea.removeAttribute("aria-busy");
-
-    const byKey = new Map(items.map(it => [it.series + "#" + it.i, it]));
-    const find = (series, issue) => byKey.get(series + "#" + issue);
-    const firstOfSeries = (name) => items.find(it => it.series === name);
-    const tagHas = (item, tag) => tagList(item.tags).includes(tag);
-    const link = (item) => `<a class="start-link" href="/all/${slugify(item.series)}/${encodeURIComponent(item.i)}" data-link>
-      <span class="start-link-name">${esc(item.series)} <b>#${esc(item.i)}</b></span>
-      <span class="start-link-meta">${esc(item.d)} &middot; ${esc(item.v)}</span>
-    </a>`;
-    const stops = [];
-
-    const firstIssues = [find("Fantastic Four", "1"), find("Amazing Fantasy", "15"), find("Avengers", "1")].filter(Boolean);
-    stops.push({
-      title: "The beginning",
-      reason: `The archive opens in ${items[0].d}. These first issues introduce the shared universe from the ground floor.`,
-      links: (firstIssues.length ? firstIssues : items.slice(0, 3)).map(link).join(""),
-    });
-
-    const bronze = [find("Giant-Size X-Men", "1"), find("X-Men", "94"), find("Iron Fist", "1")].filter(Boolean);
-    const bronzeFallback = items.filter(it => it.y === 1975).slice(0, 3);
-    const bronzeCount = items.filter(it => it.y === 1975).length;
-    stops.push({
-      title: "Jump to 1975",
-      reason: `${bronzeCount.toLocaleString()} issues carry a 1975 cover date, the start of a new wave of titles. A reader can enter here without the fourteen years before it.`,
-      links: (bronze.length ? bronze : bronzeFallback).map(link).join(""),
-    });
-
-    // Event series, not tie-ins: the series' own first issue must carry the
-    // Major Event tag, and a long event family counts once.
-    const eventCounts = new Map();
-    let eventIssueCount = 0;
-    items.forEach(it => {
-      if (!tagHas(it, "Major Event")) return;
-      eventIssueCount++;
-      eventCounts.set(it.series, (eventCounts.get(it.series) || 0) + 1);
-    });
-    const eventFamilies = new Set();
-    const eventLinks = [];
-    [...eventCounts.entries()]
-      // Tie-in lines usually carry a colon ("Event: The Fearless"); the main
-      // event series does not. This keeps the entry points to real events.
-      .filter(([name, count]) => count >= 7 && !name.includes(":") && tagHas(firstOfSeries(name), "Major Event"))
-      .sort((a, b) => b[1] - a[1])
-      .forEach(([name]) => {
-        const family = name.replace(/\s*\(\d{4}\)$/, "").replace(/^Marvel Super Heroes /, "");
-        if (eventFamilies.has(family) || eventLinks.length >= 3) return;
-        eventFamilies.add(family);
-        eventLinks.push(firstOfSeries(name));
-      });
-    if (eventLinks.length) {
-      stops.push({
-        title: "The big events",
-        reason: `${eventIssueCount.toLocaleString()} issues in the archive are tagged Major Event. Each link below is the first issue of an event series; follow one forward.`,
-        links: eventLinks.filter(Boolean).map(link).join(""),
-      });
-    }
-
-    const modernAll = items.filter(it => it.y >= 2016 && tagHas(it, "Number One Issue"));
-    const modernStrong = modernAll.filter(it => it.imp === "Essential" || it.imp === "Major");
-    const modern = (modernStrong.length >= 3 ? modernStrong : modernAll).slice(0, 3);
-    if (modern.length) {
-      stops.push({
-        title: "A modern number one",
-        reason: `${modernAll.length.toLocaleString()} issues from 2016 onward are tagged as a number one. A fresh first issue is the cleanest modern entry.`,
-        links: modern.map(link).join(""),
-      });
-    }
-
-    const shortRun = MANIFEST.series
-      .filter(s => /Limited Series/i.test(s.name) && s.count >= 4 && s.count <= 12)
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))[0];
-    if (shortRun) {
-      const runIssues = items.filter(it => it.series === shortRun.name).slice(0, 3);
-      stops.push({
-        title: "One short run",
-        reason: `${shortRun.name} runs ${shortRun.count} issues, ${shortRun.first.d} to ${shortRun.last.d}. A complete story without a long crossover chain.`,
-        links: runIssues.map(link).join("") + `<a class="start-link" href="/series/${shortRun.slug}" data-link>
-          <span class="start-link-name">All ${esc(shortRun.name)} issues</span>
-          <span class="start-link-meta">${shortRun.count} issues &middot; series page</span>
-        </a>`,
-      });
-    }
-
-    const latest = items.slice(-3).reverse();
-    stops.push({
-      title: "The newest issues",
-      reason: `The archive ends at ${items[items.length - 1].d}. Start here to follow the current line rather than its history.`,
-      links: latest.map(link).join(""),
-    });
-
-    pageArea.innerHTML = `
-      <header class="page-head">
-        <p class="page-kicker">Where to start</p>
-        <h1 class="page-title">Six ways in</h1>
-        <p class="page-lede">The archive is 29,818 issues deep. Pick one of these entry points and read forward; the full order is always one click away.</p>
-      </header>
-      ${stops.map((stop, i) => `
-        <section class="start-stop">
-          <span class="start-num">${String(i + 1).padStart(2, "0")}</span>
-          <div>
-            <h2 class="start-title">${esc(stop.title)}</h2>
-            <p class="start-reason">${esc(stop.reason)}</p>
-            <div class="start-links">${stop.links}</div>
-          </div>
-        </section>`).join("")}
-      <p class="page-lede" style="margin-top:26px">Want the numbers behind the archive? <a class="text-link" href="/stats" data-link>See the statistics</a>.</p>
-    `;
-  });
 }
 
 // ---------- Reading lists (local, shareable by link) ----------
-const LISTS_KEY = "archive616_lists_v1";
 let LISTS_STORE = null;
 function listsStore() {
   if (LISTS_STORE) return LISTS_STORE;
@@ -2083,9 +516,7 @@ function saveListsStore(store) {
 }
 function getLists() { return listsStore().lists; }
 function listById(id) { return getLists().find(l => l.id === id) || null; }
-function newListId() {
-  return "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-}
+function newListId() { return "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 function createList(name) {
   const store = listsStore();
   const clean = (name || "").trim().slice(0, 80);
@@ -2143,62 +574,7 @@ function shareUrlForList(list) {
   return window.location.origin + "/list/" + encodeURIComponent(list.id) + "#l=" + encodeListPayload(list);
 }
 
-let listDialogEl = null;
-let pendingListItems = [];
-function initListDialog() {
-  if (listDialogEl) return;
-  listDialogEl = document.createElement("div");
-  listDialogEl.className = "list-dialog";
-  listDialogEl.hidden = true;
-  listDialogEl.innerHTML = `
-    <div class="list-dialog-box" role="dialog" aria-modal="true" aria-labelledby="listDialogTitle">
-      <h2 id="listDialogTitle">Add to a list</h2>
-      <p class="list-dialog-count" id="listDialogCount"></p>
-      <label class="list-dialog-label" id="listDialogSelectLabel">Choose a list
-        <select id="listDialogSelect"></select>
-      </label>
-      <label class="list-dialog-label">Or name a new list
-        <input id="listDialogName" type="text" maxlength="80" autocomplete="off" placeholder="My reading list">
-      </label>
-      <div class="list-dialog-actions">
-        <button class="ghost-btn" id="listDialogAdd" type="button">Add</button>
-        <button class="ghost-btn" id="listDialogCancel" type="button">Cancel</button>
-      </div>
-    </div>`;
-  document.body.appendChild(listDialogEl);
-  const select = document.getElementById("listDialogSelect");
-  const nameInput = document.getElementById("listDialogName");
-  listDialogEl.querySelector("#listDialogCancel").addEventListener("click", closeListDialog);
-  listDialogEl.addEventListener("click", (e) => { if (e.target === listDialogEl) closeListDialog(); });
-  listDialogEl.querySelector("#listDialogAdd").addEventListener("click", () => {
-    const name = nameInput.value.trim();
-    const list = name ? createList(name) : (select.value ? listById(select.value) : createList("My reading list"));
-    if (!list) return;
-    const added = addItemsToList(list.id, pendingListItems);
-    closeListDialog();
-    showToast(added
-      ? `Added ${added} issue${added === 1 ? "" : "s"} to \u201c${list.name}\u201d.`
-      : `Those issues are already in \u201c${list.name}\u201d.`);
-  });
-  nameInput.addEventListener("keydown", (e) => { if (e.key === "Escape") closeListDialog(); });
-}
-function addToListDialog(items) {
-  initListDialog();
-  pendingListItems = items || [];
-  const lists = getLists();
-  const select = document.getElementById("listDialogSelect");
-  select.innerHTML = lists.map(l => `<option value="${esc(l.id)}">${esc(l.name)} (${l.items.length})</option>`).join("");
-  document.getElementById("listDialogSelectLabel").hidden = lists.length === 0;
-  document.getElementById("listDialogName").value = "";
-  document.getElementById("listDialogCount").textContent =
-    `${pendingListItems.length} issue${pendingListItems.length === 1 ? "" : "s"} selected.`;
-  listDialogEl.hidden = false;
-  (lists.length ? document.getElementById("listDialogSelect") : document.getElementById("listDialogName")).focus();
-}
-function closeListDialog() {
-  if (listDialogEl) listDialogEl.hidden = true;
-  pendingListItems = [];
-}
+// ---------- Toast ----------
 let toastTimer = null;
 function showToast(message) {
   let el = document.getElementById("longboxToast");
@@ -2216,430 +592,1595 @@ function showToast(message) {
   toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
 }
 
-// ---------- Lists pages ----------
-function renderLists() {
-  modalReturnPath = "/lists";
-  setSEO({
-    title: "My lists — The Long Box",
-    description: "Build a named reading list from any issues in The Long Box, share it as a link, and open it on another device.",
-    path: "/lists",
+// ---------- Add-to-list dialog ----------
+let pendingListItems = [];
+let listDialogTrigger = null;
+function initListDialog() {
+  if (listDialogEl) return;
+  listDialogEl = document.createElement("div");
+  listDialogEl.className = "list-dialog";
+  listDialogEl.hidden = true;
+  listDialogEl.innerHTML = `
+    <div class="list-dialog-box" role="dialog" aria-modal="true" aria-labelledby="listDialogTitle">
+      <h2 id="listDialogTitle">Add to a list</h2>
+      <p class="list-dialog-count" id="listDialogCount"></p>
+      <label class="list-dialog-label" id="listDialogSelectLabel">Choose a list
+        <select id="listDialogSelect" class="field-select"></select>
+      </label>
+      <label class="list-dialog-label">Or name a new list
+        <input id="listDialogName" class="field-input" type="text" maxlength="80" autocomplete="off" placeholder="My reading list">
+      </label>
+      <div class="list-dialog-actions">
+        <button class="btn btn-primary" id="listDialogAdd" type="button">Add</button>
+        <button class="btn btn-ghost" id="listDialogCancel" type="button">Cancel</button>
+      </div>
+    </div>`;
+  document.body.appendChild(listDialogEl);
+  const select = document.getElementById("listDialogSelect");
+  const nameInput = document.getElementById("listDialogName");
+  listDialogEl.querySelector("#listDialogCancel").addEventListener("click", closeListDialog);
+  listDialogEl.addEventListener("click", (e) => { if (e.target === listDialogEl) closeListDialog(); });
+  listDialogEl.querySelector("#listDialogAdd").addEventListener("click", () => {
+    const name = nameInput.value.trim();
+    const list = name ? createList(name) : (select.value ? listById(select.value) : createList("My reading list"));
+    if (!list) return;
+    const added = addItemsToList(list.id, pendingListItems);
+    closeListDialog();
+    showToast(added
+      ? `Added ${added} issue${added === 1 ? "" : "s"} to \u201c${list.name}\u201d.`
+      : `Those issues are already in \u201c${list.name}\u201d.`);
   });
+  nameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); listDialogEl.querySelector("#listDialogAdd").click(); } });
+}
+function addToListDialog(items) {
+  initListDialog();
+  pendingListItems = items || [];
   const lists = getLists();
-  pageArea.innerHTML = `
-    <header class="page-head">
-      <p class="page-kicker">Reading lists</p>
-      <h1 class="page-title">My lists</h1>
-      <p class="page-lede">Lists live in this browser. A share link carries the whole list, so another device can rebuild it without an account.</p>
-    </header>
-    <form class="list-create" id="listCreateForm">
-      <label class="visually-hidden" for="listCreateName">New list name</label>
-      <input id="listCreateName" type="text" maxlength="80" autocomplete="off" placeholder="New list name" required>
-      <button class="ghost-btn" type="submit">Create list</button>
-    </form>
-    <div class="lists-index">
-      ${lists.length ? lists.map(list => `
-        <div class="list-row">
-          <a class="list-row-name" href="/list/${encodeURIComponent(list.id)}" data-link>${esc(list.name)}</a>
-          <span class="list-row-meta">${list.items.length} issue${list.items.length === 1 ? "" : "s"}</span>
-        </div>`).join("") : `<p class="empty-msg">No lists yet. Create one, then add issues from any row, the issue card, or a series page.</p>`}
-    </div>
-  `;
-  document.getElementById("listCreateForm").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const input = document.getElementById("listCreateName");
-    const name = input.value.trim();
-    if (!name) return;
-    createList(name);
-    renderLists();
-    showToast(`Created \u201c${name}\u201d.`);
+  const select = document.getElementById("listDialogSelect");
+  select.innerHTML = lists.map(l => `<option value="${esc(l.id)}">${esc(l.name)} (${l.items.length})</option>`).join("");
+  document.getElementById("listDialogSelectLabel").hidden = lists.length === 0;
+  const nameInput = document.getElementById("listDialogName");
+  nameInput.value = "";
+  document.getElementById("listDialogCount").textContent =
+    `${pendingListItems.length} issue${pendingListItems.length === 1 ? "" : "s"} selected.`;
+  listDialogTrigger = document.activeElement;
+  listDialogEl.hidden = false;
+  pushOverlay(listDialogEl);
+  setTimeout(() => { (lists.length ? select : nameInput).focus(); }, 30);
+}
+function closeListDialog() {
+  if (!listDialogEl || listDialogEl.hidden) return;
+  listDialogEl.hidden = true;
+  pendingListItems = [];
+  popOverlay(listDialogEl);
+  if (listDialogTrigger && document.contains(listDialogTrigger) && listDialogTrigger.focus) listDialogTrigger.focus();
+}
+
+// ---------- Read toggle on a row ----------
+function handleReadToggle(btn) {
+  const series = btn.getAttribute("data-series");
+  const issue = btn.getAttribute("data-issue");
+  if (!series || issue == null) return;
+  const nowRead = !isIssueRead(series, issue);
+  setIssueRead(series, issue, nowRead);
+  const row = btn.closest(".issue-row");
+  if (row) {
+    row.classList.toggle("is-read", nowRead);
+    const flag = row.querySelector(".read-flag");
+    if (flag) flag.hidden = !nowRead;
+  }
+  btn.classList.toggle("checked", nowRead);
+  btn.setAttribute("aria-pressed", String(nowRead));
+  btn.setAttribute("aria-label", `Mark ${series} #${issue} as ${nowRead ? "unread" : "read"}`);
+  btn.title = nowRead ? "Mark as unread" : "Mark as read";
+}
+
+// Keep any visible list row in step when read state changes in the dialog.
+function syncVisibleRowRead(series, issue, nowRead) {
+  document.querySelectorAll(".read-toggle").forEach(btn => {
+    if (btn.getAttribute("data-series") !== series || String(btn.getAttribute("data-issue")) !== String(issue)) return;
+    const row = btn.closest(".issue-row");
+    if (row) {
+      row.classList.toggle("is-read", nowRead);
+      const flag = row.querySelector(".read-flag");
+      if (flag) flag.hidden = !nowRead;
+    }
+    btn.classList.toggle("checked", nowRead);
+    btn.setAttribute("aria-pressed", String(nowRead));
+    btn.setAttribute("aria-label", `Mark ${series} #${issue} as ${nowRead ? "unread" : "read"}`);
+    btn.title = nowRead ? "Mark as unread" : "Mark as read";
   });
 }
 
-function renderList(id) {
-  modalReturnPath = "/lists";
-  setSEO({
-    title: "Reading list — The Long Box",
-    description: "A shared reading list from The Long Box, rebuilt from the link itself.",
-    path: "/list/" + encodeURIComponent(id),
-  });
-  let list = listById(id);
-  let rebuilt = false;
-  const hash = window.location.hash || "";
-  if (hash.indexOf("#l=") === 0) {
-    const payload = decodeListPayload(hash.slice(3));
-    if (!list && payload) {
-      const store = listsStore();
-      list = { id, name: payload.name, createdAt: Date.now(), items: payload.items };
-      store.lists.unshift(list);
-      saveListsStore(store);
-      rebuilt = true;
-    }
+// ---------- Progress UI hooks ----------
+let currentProgressEls = null;
+let currentSeriesProgress = null;
+function refreshProgressUI() {
+  if (currentProgressEls) {
+    const { items, fillEl, labelEl } = currentProgressEls;
+    const total = items.length;
+    const done = readCountFor(items);
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    if (fillEl) fillEl.style.width = pct + "%";
+    if (labelEl) labelEl.textContent = `${done}/${num(total)} read`;
   }
-  if (!list) {
-    pageArea.removeAttribute("aria-busy");
-    pageArea.innerHTML = `
-      <header class="page-head">
-        <p class="page-kicker">Reading list</p>
-        <h1 class="page-title">List not found</h1>
-        <p class="page-lede">This list is not in this browser. Open the full share link (it carries the list after the #), or <a class="text-link" href="/lists" data-link>go to My lists</a>.</p>
-      </header>`;
+  if (currentSeriesProgress) {
+    const { items, fillEl, labelEl } = currentSeriesProgress;
+    const total = items.length;
+    const done = readCountFor(items);
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    if (fillEl) fillEl.style.width = pct + "%";
+    if (labelEl) labelEl.textContent = `${num(done)} of ${num(total)} read`;
+  }
+}
+
+// ---------- Issue modal ----------
+let modalList = [];
+let modalIndex = -1;
+let modalReturnPath = "/";
+let modalBaseSeries = null;
+let modalRandomMode = false;
+let modalTrigger = null;
+
+// The URL must always name the issue on screen. Inside a series page a
+// same-series issue keeps the /series/<slug>/<issue> deep link; any other
+// issue (global Prev/Next, random pick) uses the /all/<slug>/<issue> link.
+function modalPathFor(item) {
+  if (modalBaseSeries && item.series === modalBaseSeries) {
+    return buildPath("series", { seriesName: item.series, issue: item.i });
+  }
+  return "/all/" + slugify(item.series) + "/" + encodeURIComponent(item.i);
+}
+function openModalAt(list, idx, baseSeries, opts) {
+  if (!list || !list[idx]) return;
+  modalList = list;
+  modalIndex = idx;
+  modalBaseSeries = (baseSeries && list[idx] && list[idx].series === baseSeries) ? baseSeries : null;
+  modalRandomMode = false;
+  if (modalOverlay.hidden) {
+    modalTrigger = document.activeElement;
+    modalOverlay.hidden = false;
+    pushOverlay(modalOverlay);
+  }
+  renderModal();
+  if (!opts || !opts.skipPush) {
+    history.pushState(null, "", modalPathFor(modalList[modalIndex]) + window.location.search);
+  }
+  setTimeout(() => { if (modalClose) modalClose.focus(); }, 30);
+}
+function renderModal() {
+  const item = modalList[modalIndex];
+  if (!item) return;
+  const enr = enrichmentFor(item);
+  modalSeries.textContent = item.series;
+  modalTitle.textContent = "#" + item.i;
+
+  if (enr && enr.s) {
+    modalSummary.hidden = false;
+    modalSummary.innerHTML = `<p>${esc(enr.s)}</p>`;
+  } else {
+    modalSummary.hidden = true;
+    modalSummary.innerHTML = "";
+  }
+
+  const writerRow = enr && enr.w
+    ? `<div><dt>Writer</dt><dd>${esc(enr.w)}</dd></div>`
+    : `<div><dt>Writer</dt><dd><span class="meta-unknown">Not yet catalogued</span></dd></div>`;
+  modalMetaGrid.innerHTML = `
+    ${writerRow}
+    <div><dt>Cover date</dt><dd>${esc(item.d)}</dd></div>
+    <div><dt>Story year</dt><dd>${item.sy ? esc(item.sy) : '<span class="meta-unknown">Not recorded</span>'}</dd></div>
+    <div><dt>Era</dt><dd>${esc(item.v)}</dd></div>
+    <div><dt>Importance</dt><dd>${esc(item.imp)}</dd></div>
+    <div><dt>Series</dt><dd><a class="text-link" href="${buildPath("series", { seriesName: item.series })}" data-link>${esc(item.series)}</a></dd></div>
+  `;
+  const tags = tagList(item.tags);
+  modalTags.innerHTML = tags.length
+    ? tags.map(t => `<span class="tag-pill">${esc(t)}</span>`).join("")
+    : `<span class="tag-pill">No special tags</span>`;
+
+  const readNow = isIssueRead(item.series, item.i);
+  modalRead.textContent = readNow ? "Read \u2713" : "Mark as read";
+  modalRead.setAttribute("aria-pressed", String(readNow));
+  modalRead.classList.toggle("is-read", readNow);
+  modalRead.setAttribute("aria-label", readNow ? `Read: ${item.series} #${item.i}, click to mark unread` : `Mark as read: ${item.series} #${item.i}`);
+  modalAddList.setAttribute("aria-label", `Add to list: ${item.series} #${item.i}`);
+  modalSeriesLink.href = buildPath("series", { seriesName: item.series });
+  modalRandom.hidden = !modalRandomMode;
+  modalPrev.disabled = false;
+  modalNext.disabled = false;
+  refreshNeighbourButtons(item);
+
+  const path = modalPathFor(item);
+  const description = (enr && enr.s)
+    ? enr.s
+    : `${item.series} #${item.i}, cover date ${item.d}. Part of The Long Box Marvel Earth-616 reading order.`;
+  if (typeof LongBoxSEO !== "undefined") {
+    LongBoxSEO.apply({
+      title: `${item.series} #${item.i} — The Long Box`,
+      description,
+      path,
+      type: "article",
+      article: LongBoxSEO.issueArticle(item, enr, path),
+    });
+  }
+}
+function closeModalToBase() {
+  if (modalOverlay.hidden) return;
+  modalOverlay.hidden = true;
+  modalRandomMode = false;
+  popOverlay(modalOverlay);
+  history.replaceState(null, "", modalReturnPath + window.location.search);
+  if (typeof LongBoxSEO !== "undefined") LongBoxSEO.apply(currentBaseMeta);
+  if (modalTrigger && document.contains(modalTrigger) && typeof modalTrigger.focus === "function") modalTrigger.focus();
+  else if (pageArea && pageArea.focus) pageArea.focus({ preventScroll: true });
+}
+
+// ---------- Previous / Next along the full reading order ----------
+// Neighbours come from the same data door as every page. One window of
+// years is enough for a neighbour, and the file cache means no fetch repeats.
+const NEIGHBOUR_CACHE = new Map();
+function neighbourListFor(item) {
+  const key = item.y;
+  if (!NEIGHBOUR_CACHE.has(key)) {
+    NEIGHBOUR_CACHE.set(key, LongBoxData.getIssues(item.y - 1, item.y + 1)
+      .then(list => list.sort(byCoverDate)));
+  }
+  return NEIGHBOUR_CACHE.get(key);
+}
+let neighbourCheck = 0;
+function refreshNeighbourButtons(item) {
+  const token = ++neighbourCheck;
+  neighbourListFor(item).then(list => {
+    if (token !== neighbourCheck) return;
+    const current = modalList[modalIndex];
+    if (!current || current.series !== item.series || String(current.i) !== String(item.i)) return;
+    const idx = list.findIndex(it => it.series === item.series && String(it.i) === String(item.i));
+    modalPrev.disabled = idx <= 0;
+    modalNext.disabled = idx < 0 || idx >= list.length - 1;
+  }).catch(() => { modalPrev.disabled = false; modalNext.disabled = false; });
+}
+function stepModal(delta) {
+  const current = modalList[modalIndex];
+  if (!current) return;
+  modalPrev.disabled = true;
+  modalNext.disabled = true;
+  neighbourListFor(current).then(list => {
+    const idx = list.findIndex(it => it.series === current.series && String(it.i) === String(current.i));
+    const target = idx >= 0 ? list[idx + delta] : null;
+    if (!target) { refreshNeighbourButtons(current); return; }
+    modalList = [target];
+    modalIndex = 0;
+    if (modalBaseSeries && target.series !== modalBaseSeries) modalBaseSeries = null;
+    renderModal();
+    history.replaceState(null, "", modalPathFor(target) + window.location.search);
+    if (modalRandomMode) modalRandom.hidden = false;
+  }).catch(() => refreshNeighbourButtons(current));
+}
+
+// ---------- Random pick ----------
+function randomCandidateList() {
+  const params = new URLSearchParams(window.location.search);
+  const state = readStateFromParams(params);
+  const filtered = state.q || state.imp.length || state.era.length ||
+    state.year !== "all" || state.from || state.to || state.series || state.event ||
+    (state.writer && state.writer !== "all");
+  if (filtered) {
+    return loadAllIssues().then(items => {
+      const list = applyFiltersAndSort(items, state);
+      return list.length ? list : items;
+    });
+  }
+  if (ALL_CACHE.issues) return Promise.resolve(ALL_CACHE.issues);
+  // No filter and no full list loaded: pick a weighted era file, then one
+  // issue from it. That keeps the header button cheap on a series page.
+  const buckets = MANIFEST.buckets.filter(b => b.count > 0);
+  let roll = Math.random() * MANIFEST.issueCount;
+  let chosen = buckets[buckets.length - 1];
+  for (const bucket of buckets) {
+    if (roll < bucket.count) { chosen = bucket; break; }
+    roll -= bucket.count;
+  }
+  return LongBoxData.getIssues(chosen.from, chosen.to);
+}
+function openRandomIssue() {
+  if (randomBtn) randomBtn.disabled = true;
+  randomCandidateList().then(list => {
+    if (!list.length) return;
+    const pick = list[Math.floor(Math.random() * list.length)];
+    modalList = [pick];
+    modalIndex = 0;
+    modalRandomMode = true;
+    modalBaseSeries = null;
+    if (modalOverlay.hidden) {
+      modalTrigger = document.activeElement;
+      modalOverlay.hidden = false;
+      pushOverlay(modalOverlay);
+    }
+    renderModal();
+    history.replaceState(null, "", modalPathFor(pick) + window.location.search);
+    setTimeout(() => { if (modalClose) modalClose.focus(); }, 30);
+  }).catch(err => console.error(err)).then(() => {
+    if (randomBtn) randomBtn.disabled = false;
+  });
+}
+
+// ---------- Pager ----------
+function renderPager(host, page, totalPages, onGo, label) {
+  if (!host) return;
+  if (totalPages <= 1) { host.innerHTML = ""; return; }
+  const pages = [];
+  const add = (n) => { if (n >= 1 && n <= totalPages && !pages.includes(n)) pages.push(n); };
+  add(1); add(page - 1); add(page); add(page + 1); add(totalPages);
+  pages.sort((a, b) => a - b);
+  let nums = "";
+  let prev = 0;
+  pages.forEach(n => {
+    if (n - prev > 1) nums += `<span class="page-gap" aria-hidden="true">&hellip;</span>`;
+    nums += `<button class="page-btn" type="button" data-page="${n}"${n === page ? ` aria-current="page" aria-label="Page ${n}, current page"` : ` aria-label="Page ${n}"`}>${n}</button>`;
+    prev = n;
+  });
+  host.innerHTML = `<nav class="pager" aria-label="${esc(label || "Pagination")}">
+    <button class="page-btn" type="button" data-page="${page - 1}"${page <= 1 ? " disabled" : ""} aria-label="Prev page">&larr; Prev</button>
+    ${nums}
+    <button class="page-btn" type="button" data-page="${page + 1}"${page >= totalPages ? " disabled" : ""} aria-label="Next page">Next &rarr;</button>
+    <span class="page-jump"><label for="pageJumpInput">Page</label><input id="pageJumpInput" type="number" min="1" max="${totalPages}" value="${page}" inputmode="numeric"><button class="page-btn" type="button" id="pageJumpBtn">Go</button></span>
+  </nav>`;
+  host.querySelectorAll("button[data-page]").forEach(btn => btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    const n = Number(btn.getAttribute("data-page"));
+    if (n >= 1 && n <= totalPages && n !== page) onGo(n);
+  }));
+  const jumpInput = host.querySelector("#pageJumpInput");
+  const jump = () => {
+    const n = parseInt(jumpInput.value, 10);
+    if (!isNaN(n)) onGo(Math.min(totalPages, Math.max(1, n)));
+  };
+  host.querySelector("#pageJumpBtn").addEventListener("click", jump);
+  jumpInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); jump(); } });
+}
+
+// ---------- Filter state ----------
+function parseMulti(param) {
+  return param ? param.split(",").filter(Boolean) : [];
+}
+function readStateFromParams(params) {
+  return {
+    sort: params.get("sort") === "desc" ? "desc" : "asc",
+    imp: parseMulti(params.get("imp")),
+    era: parseMulti(params.get("era")),
+    year: params.get("year") || "all",
+    from: params.get("from") || "",
+    to: params.get("to") || "",
+    writer: params.get("writer") || "all",
+    series: params.get("series") || "",
+    event: params.get("event") || "",
+    q: params.get("q") || "",
+  };
+}
+function writeFiltersToURL(state) {
+  const url = new URL(window.location.href);
+  const setOrDel = (k, v) => {
+    const empty = v === null || v === undefined || v === "" || v === "all" || v === "asc" || (Array.isArray(v) && v.length === 0);
+    if (empty) url.searchParams.delete(k);
+    else url.searchParams.set(k, Array.isArray(v) ? v.join(",") : v);
+  };
+  setOrDel("sort", state.sort);
+  setOrDel("imp", state.imp);
+  setOrDel("era", state.era);
+  setOrDel("year", state.year);
+  setOrDel("from", state.from);
+  setOrDel("to", state.to);
+  setOrDel("writer", state.writer);
+  setOrDel("series", state.series);
+  setOrDel("event", state.event);
+  setOrDel("q", state.q);
+  url.searchParams.delete("page");
+  url.searchParams.delete("focus");
+  history.replaceState(null, "", url.pathname + url.search + url.hash);
+}
+
+// Event names exist only as tag values ("Tie In: Civil War"). Build the
+// filter list from those tags, so the choices are exactly what the data has.
+const EVENT_NAME_CACHE = new WeakMap();
+function normaliseEventName(raw) {
+  return String(raw || "")
+    .replace(/\[\[|\]\]/g, "")
+    .replace(/\s*\((?:Event|EVENT)\)\s*$/i, "")
+    .replace(/[\[\]]+/g, "")
+    .trim();
+}
+function eventNamesFor(item) {
+  if (EVENT_NAME_CACHE.has(item)) return EVENT_NAME_CACHE.get(item);
+  const names = [];
+  tagList(item.tags).forEach(tag => {
+    const m = tag.match(/^(?:Tie In|Crossover)\s*:\s*(.+)$/i);
+    if (!m) return;
+    const name = normaliseEventName(m[1]);
+    if (name && !names.includes(name)) names.push(name);
+  });
+  EVENT_NAME_CACHE.set(item, names);
+  return names;
+}
+function eventCountsFor(items) {
+  const counts = new Map();
+  items.forEach(it => eventNamesFor(it).forEach(name => counts.set(name, (counts.get(name) || 0) + 1)));
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+function matchesFilters(i, state) {
+  if (state.imp.length && !state.imp.includes(i.imp)) return false;
+  if (state.era.length && !state.era.includes(i.v)) return false;
+  if (state.year !== "all" && String(i.y) !== String(state.year)) return false;
+  if (state.from && i.y < Number(state.from)) return false;
+  if (state.to && i.y > Number(state.to)) return false;
+  if (state.series && !i.series.toLowerCase().includes(state.series.trim().toLowerCase())) return false;
+  if (state.event) {
+    const wanted = state.event.trim().toLowerCase();
+    if (!eventNamesFor(i).some(name => name.toLowerCase() === wanted)) return false;
+  }
+  if (state.writer !== "all" && state.writer) {
+    const enr = enrichmentFor(i);
+    if (!enr || !splitWriters(enr.w).some(name => name.toLowerCase() === state.writer.trim().toLowerCase())) return false;
+  }
+  return true;
+}
+function applyFiltersAndSort(items, state) {
+  if (state.q && state.q.trim()) {
+    const results = searchItems(state.q, items);
+    const scoreMap = new Map();
+    results.forEach(({ r, score }) => scoreMap.set(r.series + "#" + r.i, score));
+    const out = items.filter(i => scoreMap.has(i.series + "#" + i.i) && matchesFilters(i, state));
+    out.sort((a, b) => {
+      const sa = scoreMap.get(a.series + "#" + a.i), sb = scoreMap.get(b.series + "#" + b.i);
+      if (sb !== sa) return sb - sa;
+      return state.sort === "asc" ? dateKey(a) - dateKey(b) : dateKey(b) - dateKey(a);
+    });
+    return out;
+  }
+  const out = items.filter(i => matchesFilters(i, state));
+  out.sort((a, b) => state.sort === "asc" ? dateKey(a) - dateKey(b) : dateKey(b) - dateKey(a));
+  return out;
+}
+
+// ---------- Toolbar + filter panel ----------
+function buildFilterTools(host, items, params, onChange) {
+  let state = readStateFromParams(params);
+  const years = Array.from(new Set(items.map(i => i.y))).sort((a, b) => a - b);
+  const erasInData = new Set(items.map(i => i.v));
+  const eras = eraNames().filter(n => erasInData.has(n));
+  const wrap = document.createElement("div");
+  wrap.className = "list-tools";
+  wrap.innerHTML = `
+    <div class="toolbar">
+      <label class="field"><span class="field-label">Sort</span>
+        <select id="fSort" class="field-select">
+          <option value="asc"${state.sort === "asc" ? " selected" : ""}>Oldest first</option>
+          <option value="desc"${state.sort === "desc" ? " selected" : ""}>Newest first</option>
+        </select>
+      </label>
+      <label class="field toolbar-search"><span class="field-label">Search these issues</span>
+        <input id="fQ" class="field-input" type="search" autocomplete="off" placeholder="Series, issue, year, writer, keyword" value="${esc(state.q)}">
+      </label>
+      <div class="tb-progress"><span class="progress-track" aria-hidden="true"><i id="tbProgressFill"></i></span><span id="tbProgressLabel"></span></div>
+    </div>
+    <div class="filter-panel">
+      <div class="filter-grid">
+        <fieldset class="filter-group"><legend>Importance</legend><div class="check-list">
+          ${IMPORTANCE_ORDER.map(v => `<label class="check-row"><input type="checkbox" value="${esc(v)}" data-imp${state.imp.includes(v) ? " checked" : ""}><span>${esc(v)}</span></label>`).join("")}
+        </div></fieldset>
+        <fieldset class="filter-group"><legend>Era</legend><div class="check-list">
+          ${eras.map(v => `<label class="check-row"><input type="checkbox" value="${esc(v)}" data-era${state.era.includes(v) ? " checked" : ""}><span>${esc(v)}</span></label>`).join("")}
+        </div></fieldset>
+        <div class="filter-col">
+          <label class="field"><span class="field-label">Year</span><select id="fYear" class="field-select"><option value="all">All years</option>${years.map(y => `<option value="${y}"${String(state.year) === String(y) ? " selected" : ""}>${y}</option>`).join("")}</select></label>
+          <div class="filter-range">
+            <label class="field"><span class="field-label">From</span><select id="fFrom" class="field-select"><option value="">Any</option>${years.map(y => `<option value="${y}"${String(state.from) === String(y) ? " selected" : ""}>${y}</option>`).join("")}</select></label>
+            <span class="range-sep" aria-hidden="true">to</span>
+            <label class="field"><span class="field-label">To</span><select id="fTo" class="field-select"><option value="">Any</option>${years.map(y => `<option value="${y}"${String(state.to) === String(y) ? " selected" : ""}>${y}</option>`).join("")}</select></label>
+          </div>
+        </div>
+        <div class="filter-col">
+          <label class="field"><span class="field-label">Writer</span><input id="fWriter" class="field-input" type="search" autocomplete="off" placeholder="Exact writer name" value="${esc(state.writer !== "all" ? state.writer : "")}"></label>
+          <label class="field"><span class="field-label">Series</span><input id="fSeries" class="field-input" type="search" autocomplete="off" placeholder="Part of a series name" value="${esc(state.series)}"></label>
+          <label class="field"><span class="field-label">Event</span><input id="fEvent" class="field-input" type="search" autocomplete="off" placeholder="Exact event name" value="${esc(state.event)}"></label>
+        </div>
+      </div>
+      <div class="filter-actions">
+        <button class="btn btn-ghost" id="fClear" type="button">Clear filters</button>
+        <div class="active-filters" id="activeFilters" aria-live="polite"></div>
+      </div>
+    </div>`;
+  host.appendChild(wrap);
+
+  let chipDefs = [];
+  const activeBox = wrap.querySelector("#activeFilters");
+  activeBox.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-chip]");
+    if (!btn) return;
+    const chip = chipDefs[Number(btn.getAttribute("data-chip"))];
+    if (!chip) return;
+    commit(chip.patch);
+    syncControls();
+  });
+
+  function commit(patch) {
+    state = { ...state, ...patch };
+    writeFiltersToURL(state);
+    updateChips();
+    onChange(state);
+  }
+  function syncControls() {
+    wrap.querySelector("#fSort").value = state.sort;
+    wrap.querySelectorAll("[data-imp]").forEach(cb => { cb.checked = state.imp.includes(cb.value); });
+    wrap.querySelectorAll("[data-era]").forEach(cb => { cb.checked = state.era.includes(cb.value); });
+    wrap.querySelector("#fYear").value = state.year;
+    wrap.querySelector("#fFrom").value = state.from;
+    wrap.querySelector("#fTo").value = state.to;
+    wrap.querySelector("#fWriter").value = state.writer !== "all" ? state.writer : "";
+    wrap.querySelector("#fSeries").value = state.series;
+    wrap.querySelector("#fEvent").value = state.event;
+    wrap.querySelector("#fQ").value = state.q;
+  }
+  function updateChips() {
+    const chips = [];
+    state.imp.forEach(v => chips.push({ label: "Importance: " + v, patch: { imp: state.imp.filter(x => x !== v) } }));
+    state.era.forEach(v => chips.push({ label: "Era: " + v, patch: { era: state.era.filter(x => x !== v) } }));
+    if (state.year !== "all") chips.push({ label: "Year: " + state.year, patch: { year: "all" } });
+    if (state.from) chips.push({ label: "From: " + state.from, patch: { from: "" } });
+    if (state.to) chips.push({ label: "To: " + state.to, patch: { to: "" } });
+    if (state.writer !== "all") chips.push({ label: "Writer: " + state.writer, patch: { writer: "all" } });
+    if (state.series) chips.push({ label: "Series: " + state.series, patch: { series: "" } });
+    if (state.event) chips.push({ label: "Event: " + state.event, patch: { event: "" } });
+    if (state.q) chips.push({ label: `Search: "${state.q}"`, patch: { q: "" } });
+    if (state.sort === "desc") chips.push({ label: "Sort: newest first", patch: { sort: "asc" } });
+    chipDefs = chips;
+    activeBox.innerHTML = chips.map((c, i) => `<button class="filter-chip" type="button" data-chip="${i}">${esc(c.label)} <span aria-hidden="true">&times;</span><span class="visually-hidden">Remove filter</span></button>`).join("");
+  }
+
+  wrap.querySelector("#fSort").addEventListener("change", (e) => commit({ sort: e.target.value === "desc" ? "desc" : "asc" }));
+  wrap.querySelectorAll("[data-imp]").forEach(cb => cb.addEventListener("change", () => {
+    commit({ imp: Array.from(wrap.querySelectorAll("[data-imp]:checked")).map(x => x.value) });
+  }));
+  wrap.querySelectorAll("[data-era]").forEach(cb => cb.addEventListener("change", () => {
+    commit({ era: Array.from(wrap.querySelectorAll("[data-era]:checked")).map(x => x.value) });
+  }));
+  wrap.querySelector("#fYear").addEventListener("change", (e) => commit({ year: e.target.value || "all" }));
+  wrap.querySelector("#fFrom").addEventListener("change", (e) => commit({ from: e.target.value }));
+  wrap.querySelector("#fTo").addEventListener("change", (e) => commit({ to: e.target.value }));
+
+  let qTimer, writerTimer, seriesTimer, eventTimer;
+  wrap.querySelector("#fQ").addEventListener("input", (e) => {
+    clearTimeout(qTimer);
+    const val = e.target.value;
+    qTimer = setTimeout(() => commit({ q: val }), 220);
+  });
+  wrap.querySelector("#fWriter").addEventListener("input", (e) => {
+    clearTimeout(writerTimer);
+    const val = e.target.value;
+    writerTimer = setTimeout(() => commit({ writer: val.trim() || "all" }), 260);
+  });
+  wrap.querySelector("#fWriter").addEventListener("change", (e) => commit({ writer: e.target.value.trim() || "all" }));
+  wrap.querySelector("#fSeries").addEventListener("input", (e) => {
+    clearTimeout(seriesTimer);
+    const val = e.target.value;
+    seriesTimer = setTimeout(() => commit({ series: val.trim() }), 260);
+  });
+  wrap.querySelector("#fSeries").addEventListener("change", (e) => commit({ series: e.target.value.trim() }));
+  wrap.querySelector("#fEvent").addEventListener("input", (e) => {
+    clearTimeout(eventTimer);
+    const val = e.target.value;
+    eventTimer = setTimeout(() => commit({ event: val.trim() }), 300);
+  });
+  wrap.querySelector("#fEvent").addEventListener("change", (e) => commit({ event: e.target.value.trim() }));
+  wrap.querySelector("#fClear").addEventListener("click", () => {
+    state = { sort: "asc", imp: [], era: [], year: "all", from: "", to: "", writer: "all", series: "", event: "", q: "" };
+    writeFiltersToURL(state);
+    syncControls();
+    updateChips();
+    onChange(state);
+  });
+
+  function setProgress(filtered) {
+    currentProgressEls = {
+      items: filtered,
+      fillEl: wrap.querySelector("#tbProgressFill"),
+      labelEl: wrap.querySelector("#tbProgressLabel"),
+    };
+    refreshProgressUI();
+  }
+
+  updateChips();
+  return { wrap, setProgress };
+}
+
+// ---------- Issue rows + paged issue browser ----------
+const CHECK_SVG = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12.5L9.5 18L20 6" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+function issueRowHTML(item, idx, showSeries, href) {
+  const key = issueKey(item.series, item.i);
+  const isRead = !!getRead()[key];
+  const enr = enrichmentFor(item);
+  const writer = enr && enr.w ? enr.w : "";
+  const summary = enr && enr.s ? enr.s : "";
+  const tags = tagList(item.tags);
+  const ariaTitle = `${item.series} #${item.i}`;
+  return `<article class="issue-row${isRead ? " is-read" : ""}" data-idx="${idx}">
+    <div class="issue-rail"><span class="issue-year">${esc(item.y)}</span><span class="issue-month">${esc(monthShort(item.d))}</span></div>
+    <div class="issue-main">
+      <h3 class="issue-title"><a class="issue-link" href="${href}" data-link aria-label="${esc(ariaTitle)}">${showSeries ? `<span class="issue-series">${esc(item.series)}</span> ` : ""}<span class="issue-num">#${esc(item.i)}</span></a></h3>
+      ${summary ? `<p class="issue-summary">${esc(summary)}</p>` : ""}
+      <div class="issue-meta">
+        ${showSeries ? `<span>${esc(item.d)}</span><span>${esc(item.v)}</span>` : `<span>${esc(item.d)}</span>`}
+        ${item.sy ? `<span>Story yr ${esc(item.sy)}</span>` : ""}
+        ${writer ? `<span class="issue-writer">${esc(writer)}</span>` : ""}
+        ${tags.map(t => `<span class="issue-tag">${esc(t)}</span>`).join("")}
+        <span class="read-flag"${isRead ? "" : " hidden"}>Read</span>
+      </div>
+    </div>
+    <div class="issue-side">
+      <span class="imp-tag ${impClass(item.imp)}">${esc(item.imp)}</span>
+      <button class="icon-action list-add" type="button" aria-label="Add ${esc(item.series)} #${esc(item.i)} to a list" title="Add to a list">+</button>
+      <button class="icon-action read-toggle${isRead ? " checked" : ""}" type="button" aria-pressed="${isRead}" aria-label="Mark ${esc(item.series)} #${esc(item.i)} as ${isRead ? "unread" : "read"}" title="${isRead ? "Mark as unread" : "Mark as read"}" data-series="${esc(item.series)}" data-issue="${esc(item.i)}">${CHECK_SVG}</button>
+    </div>
+  </article>`;
+}
+
+// Mounts the toolbar, filter panel, paged list and pager into host.
+// opts: { items, params, showSeries, baseSeries, returnPath, deepFind, focusSearch, modalIssue }
+function mountIssueBrowser(host, opts) {
+  const view = {
+    items: opts.items,
+    state: readStateFromParams(opts.params),
+    page: Math.max(1, parseInt(opts.params.get("page"), 10) || 1),
+    filtered: [],
+    yearCounts: new Map(),
+    showSeries: !!opts.showSeries,
+    baseSeries: opts.baseSeries || null,
+    returnPath: opts.returnPath || "/all",
+  };
+  modalReturnPath = view.returnPath;
+  const tools = buildFilterTools(host, opts.items, opts.params, (newState) => {
+    view.state = newState;
+    view.page = 1;
+    applyView();
+    drawBrowser();
+    focusResultsTop();
+  });
+  const listHost = document.createElement("div");
+  listHost.className = "issue-browser";
+  host.appendChild(listHost);
+
+  function applyView() {
+    view.filtered = applyFiltersAndSort(view.items, view.state);
+    const pages = Math.max(1, Math.ceil(view.filtered.length / PAGE_SIZE));
+    if (view.page > pages) view.page = pages;
+    if (view.page < 1) view.page = 1;
+    view.yearCounts = new Map();
+    view.filtered.forEach(it => view.yearCounts.set(it.y, (view.yearCounts.get(it.y) || 0) + 1));
+    tools.setProgress(view.filtered);
+  }
+  function linkFor(item) {
+    if (view.baseSeries && item.series === view.baseSeries) {
+      return "/series/" + slugify(item.series) + "/" + encodeURIComponent(item.i);
+    }
+    return "/all/" + slugify(item.series) + "/" + encodeURIComponent(item.i);
+  }
+  function goPage(n) {
+    const pages = Math.max(1, Math.ceil(view.filtered.length / PAGE_SIZE));
+    view.page = Math.min(pages, Math.max(1, n));
+    const url = new URL(window.location.href);
+    if (view.page > 1) url.searchParams.set("page", String(view.page));
+    else url.searchParams.delete("page");
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+    drawBrowser();
+    focusResultsTop();
+  }
+  function focusResultsTop() {
+    const top = listHost.getBoundingClientRect().top + window.scrollY - 84;
+    window.scrollTo({ top: Math.max(0, top), behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    const countEl = listHost.querySelector("#resultsCount");
+    if (countEl) countEl.focus({ preventScroll: true });
+  }
+  function drawBrowser() {
+    const total = view.filtered.length;
+    if (!total) {
+      listHost.innerHTML = `<p class="result-count" role="status" id="resultsCount" tabindex="-1">0 issues match these filters.</p><p class="empty-msg">No issues match these filters. Clear one filter and try again.</p>`;
+      return;
+    }
+    const pages = Math.ceil(total / PAGE_SIZE);
+    const start = (view.page - 1) * PAGE_SIZE;
+    const visible = view.filtered.slice(start, start + PAGE_SIZE);
+    let html = `<h2 class="visually-hidden">Issues</h2>`;
+    html += `<p class="result-count" role="status" id="resultsCount" tabindex="-1">Showing ${num(start + 1)}\u2013${num(Math.min(start + PAGE_SIZE, total))} of ${num(total)} issue${total === 1 ? "" : "s"}${pages > 1 ? ` \u00b7 page ${view.page} of ${pages}` : ""}.</p>`;
+    html += `<div class="issue-list">`;
+    let lastYear = null;
+    visible.forEach((item, offset) => {
+      const idx = start + offset;
+      if (item.y !== lastYear) {
+        const yc = view.yearCounts.get(item.y) || 0;
+        html += `<div class="year-divider" id="year-${item.y}"><span class="year-divider-label">${item.y}</span><span class="year-divider-count">${num(yc)} issue${yc === 1 ? "" : "s"}</span></div>`;
+        lastYear = item.y;
+      }
+      html += issueRowHTML(item, idx, view.showSeries, linkFor(item));
+    });
+    html += `</div><div class="pager-host" id="issuePager"></div>`;
+    listHost.innerHTML = html;
+    if (pages > 1) renderPager(listHost.querySelector("#issuePager"), view.page, pages, goPage, "Issue pages");
+  }
+
+  listHost.addEventListener("click", (e) => {
+    const toggle = e.target.closest(".read-toggle");
+    if (toggle) { e.preventDefault(); handleReadToggle(toggle); return; }
+    const add = e.target.closest(".list-add");
+    if (add) {
+      e.preventDefault();
+      const row = add.closest(".issue-row");
+      const item = row ? view.filtered[Number(row.getAttribute("data-idx"))] : null;
+      if (item) addToListDialog([{ series: item.series, i: item.i }]);
+      return;
+    }
+    const link = e.target.closest(".issue-link");
+    if (link) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const row = link.closest(".issue-row");
+      const idx = row ? Number(row.getAttribute("data-idx")) : -1;
+      if (view.filtered[idx]) { e.preventDefault(); openModalAt(view.filtered, idx, view.baseSeries); }
+      return;
+    }
+    const row = e.target.closest(".issue-row");
+    if (row && !e.target.closest("a, button")) {
+      const idx = Number(row.getAttribute("data-idx"));
+      if (view.filtered[idx]) openModalAt(view.filtered, idx, view.baseSeries, { skipPush: false });
+    }
+  });
+
+  applyView();
+  if (opts.deepFind) {
+    const idx = view.filtered.findIndex(opts.deepFind);
+    if (idx >= 0) {
+      view.page = Math.floor(idx / PAGE_SIZE) + 1;
+      const url = new URL(window.location.href);
+      if (view.page > 1) url.searchParams.set("page", String(view.page));
+      else url.searchParams.delete("page");
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
+      drawBrowser();
+      openModalAt(view.filtered, idx, view.baseSeries, { skipPush: true });
+    } else {
+      drawBrowser();
+      if (opts.deepFindMissing) showToast(opts.deepFindMissing);
+    }
+  } else {
+    drawBrowser();
+  }
+  if (opts.focusSearch) {
+    const input = host.querySelector("#fQ");
+    if (input) setTimeout(() => input.focus(), 60);
+  }
+}
+
+// ---------- Command palette (Ctrl/Cmd+K) ----------
+let cmdkInput = null;
+let cmdkResults = null;
+let cmdkEntries = [];
+let cmdkActive = 0;
+let cmdkTrigger = null;
+let cmdkDrawTimer = null;
+
+function initCommandPalette() {
+  if (cmdkEl) return;
+  const el = document.createElement("div");
+  el.className = "cmdk";
+  el.id = "cmdk";
+  el.innerHTML = `
+    <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="Jump to a series or issue">
+      <label class="visually-hidden" for="cmdkInput">Jump to a series or issue</label>
+      <input class="cmdk-input" id="cmdkInput" type="text" autocomplete="off" spellcheck="false" placeholder="Search series or loaded issues" role="combobox" aria-expanded="true" aria-controls="cmdkResults" aria-autocomplete="list">
+      <div class="cmdk-results" id="cmdkResults" role="listbox" aria-label="Matches"></div>
+      <p class="cmdk-hint">&uarr; &darr; move &middot; Enter open &middot; Esc close &middot; no issue data is fetched for this search</p>
+    </div>`;
+  document.body.appendChild(el);
+  cmdkEl = el;
+  cmdkInput = el.querySelector("#cmdkInput");
+  cmdkResults = el.querySelector("#cmdkResults");
+  cmdkInput.addEventListener("input", () => {
+    clearTimeout(cmdkDrawTimer);
+    cmdkDrawTimer = setTimeout(() => drawCommandResults(cmdkInput.value), 60);
+  });
+  cmdkInput.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); moveCommandActive(1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); moveCommandActive(-1); }
+    else if (e.key === "Enter") { e.preventDefault(); const entry = cmdkEntries[cmdkActive]; if (entry) chooseCommandEntry(entry); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeCommandBox(); }
+  });
+  cmdkResults.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-index]");
+    if (!row) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const entry = cmdkEntries[Number(row.getAttribute("data-index"))];
+    if (entry) chooseCommandEntry(entry);
+  });
+  el.addEventListener("click", (e) => { if (e.target === el) closeCommandBox(); });
+}
+function toggleCommandBox() {
+  if (!cmdkEl) return;
+  if (cmdkEl.classList.contains("open")) closeCommandBox();
+  else openCommandBox(document.activeElement);
+}
+function openCommandBox(trigger) {
+  if (!cmdkEl) return;
+  if (cmdkEl.classList.contains("open")) { cmdkInput.focus(); return; }
+  cmdkTrigger = trigger || document.activeElement;
+  cmdkEl.classList.add("open");
+  pushOverlay(cmdkEl);
+  cmdkInput.value = "";
+  cmdkActive = 0;
+  drawCommandResults("");
+  cmdkInput.focus();
+}
+function closeCommandBox() {
+  if (!cmdkEl || !cmdkEl.classList.contains("open")) return;
+  cmdkEl.classList.remove("open");
+  popOverlay(cmdkEl);
+  if (cmdkTrigger && document.contains(cmdkTrigger) && cmdkTrigger.focus) cmdkTrigger.focus();
+}
+function drawCommandResults(rawQuery) {
+  if (!cmdkResults) return;
+  const q = rawQuery.trim();
+  const entries = [];
+  if (!q) {
+    entries.push({ type: "link", label: "All series", meta: `${num(MANIFEST.seriesCount)} titles`, href: "/browse" });
+    entries.push({ type: "link", label: "Full reading order", meta: `${num(MANIFEST.issueCount)} issues`, href: "/all" });
+    entries.push({ type: "link", label: "Where to start", meta: "Guided entry points", href: "/start" });
+    entries.push({ type: "link", label: "Reading paths", meta: "Five routes", href: "/paths" });
+    entries.push({ type: "link", label: "Event guides", meta: `${num(LB_META && LB_META.eventCount)} events`, href: "/events" });
+    entries.push({ type: "link", label: "Creators", meta: "Credited writers", href: "/creators" });
+  } else {
+    seriesMatches(q, 6).forEach(s => entries.push({ type: "series", s }));
+    if (ALL_CACHE.issues && q.length >= 2) {
+      searchItems(q, ALL_CACHE.issues).sort((a, b) => b.score - a.score).slice(0, 6).forEach(({ r }) => {
+        const item = ISSUE_LOOKUP.get(r.series + "#" + r.i);
+        if (item) entries.push({ type: "issue", item });
+      });
+    }
+    entries.push({ type: "all", q });
+  }
+  cmdkEntries = entries;
+  cmdkActive = entries.length ? Math.min(cmdkActive, entries.length - 1) : 0;
+  if (!entries.length) {
+    cmdkResults.innerHTML = `<p class="cmdk-empty">No match for &ldquo;${esc(q)}&rdquo;.</p>`;
+    cmdkInput.removeAttribute("aria-activedescendant");
     return;
   }
-  const shareHref = shareUrlForList(list);
-  pageArea.innerHTML = `
-    <header class="page-head">
-      <p class="page-kicker">Reading list</p>
-      <h1 class="page-title">${esc(list.name)}</h1>
-      <p class="page-lede">${list.items.length} issue${list.items.length === 1 ? "" : "s"}. Stored in this browser; the share link rebuilds it elsewhere.</p>
-      ${rebuilt ? `<p class="list-rebuilt">Rebuilt from the shared link and saved to this browser.</p>` : ""}
-    </header>
-    <div class="share-box">
-      <label class="visually-hidden" for="shareInput">Share link</label>
-      <input id="shareInput" type="text" readonly value="${esc(shareHref)}">
-      <button class="ghost-btn" id="copyShareBtn" type="button">Copy link</button>
-      <span class="share-status" id="shareStatus" role="status"></span>
-    </div>
-    <div class="list-items">
-      ${list.items.length ? list.items.map((it, idx) => `
-        <div class="list-item">
-          <a class="list-item-link" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link>
-            <span class="list-item-name">${esc(it.series)} <b>#${esc(it.i)}</b></span>
-            <span class="list-item-meta">Open issue</span>
-          </a>
-          <button class="list-remove" type="button" data-idx="${idx}" aria-label="Remove ${esc(it.series)} #${esc(it.i)} from the list">Remove</button>
-        </div>`).join("") : `<p class="empty-msg">This list is empty. Add issues from any issue row, an issue card, or a series page.</p>`}
-    </div>
-  `;
-  document.getElementById("copyShareBtn").addEventListener("click", async () => {
-    const status = document.getElementById("shareStatus");
-    const input = document.getElementById("shareInput");
-    try {
-      await navigator.clipboard.writeText(shareHref);
-      status.textContent = "Link copied.";
-    } catch (e) {
-      input.select();
-      let copied = false;
-      try { copied = document.execCommand("copy"); } catch (err) { copied = false; }
-      status.textContent = copied ? "Link copied." : "Select the link and copy it.";
+  cmdkResults.innerHTML = entries.map((entry, i) => {
+    const active = i === cmdkActive;
+    const common = `id="cmdk-opt-${i}" class="cmdk-result${active ? " is-active" : ""}" role="option" aria-selected="${active}" data-index="${i}" tabindex="-1"`;
+    if (entry.type === "series") {
+      return `<a ${common} href="/series/${entry.s.slug}" data-link><span class="cmdk-type">Series</span><span class="cmdk-name">${esc(entry.s.name)}</span><span class="cmdk-meta">${num(entry.s.count)} issues</span></a>`;
     }
-  });
-  pageArea.querySelectorAll(".list-remove").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const item = list.items[Number(btn.getAttribute("data-idx"))];
-      if (!item) return;
-      removeListItem(list.id, item.series, item.i);
-      if (hash.indexOf("#l=") === 0) {
-        const updated = listById(id);
-        history.replaceState(null, "", "/list/" + encodeURIComponent(id) + "#l=" + encodeListPayload(updated));
-      }
-      renderList(id);
-      showToast("Issue removed.");
-    });
+    if (entry.type === "issue") {
+      const it = entry.item;
+      return `<a ${common} href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link><span class="cmdk-type">Issue</span><span class="cmdk-name">${esc(it.series)} <b>#${esc(it.i)}</b></span><span class="cmdk-meta">${esc(it.d)}</span></a>`;
+    }
+    if (entry.type === "all") {
+      return `<a ${common} href="/all?q=${encodeURIComponent(entry.q)}" data-link><span class="cmdk-type">Search</span><span class="cmdk-name">See all matches for &ldquo;${esc(entry.q)}&rdquo;</span><span class="cmdk-meta">Full reading order</span></a>`;
+    }
+    return `<a ${common} href="${entry.href}" data-link><span class="cmdk-type">Page</span><span class="cmdk-name">${esc(entry.label)}</span><span class="cmdk-meta">${esc(entry.meta)}</span></a>`;
+  }).join("");
+  const activeEl = cmdkResults.querySelector(".is-active");
+  cmdkInput.setAttribute("aria-activedescendant", activeEl ? activeEl.id : "");
+}
+function moveCommandActive(delta) {
+  if (!cmdkEntries.length) return;
+  cmdkActive = (cmdkActive + delta + cmdkEntries.length) % cmdkEntries.length;
+  cmdkResults.querySelectorAll("[data-index]").forEach((row, i) => {
+    const on = i === cmdkActive;
+    row.classList.toggle("is-active", on);
+    row.setAttribute("aria-selected", String(on));
+    if (on) { cmdkInput.setAttribute("aria-activedescendant", row.id); row.scrollIntoView({ block: "nearest" }); }
   });
 }
+function chooseCommandEntry(entry) {
+  closeCommandBox();
+  if (!entry) return;
+  if (entry.type === "series") navigate(buildPath("series", { seriesName: entry.s.name }));
+  else if (entry.type === "issue") navigate("/all/" + slugify(entry.item.series) + "/" + encodeURIComponent(entry.item.i));
+  else if (entry.type === "all") navigate("/all?q=" + encodeURIComponent(entry.q));
+  else if (entry.type === "link") navigate(entry.href);
+}
 
-// ---------- Timeline page ----------
-function renderTimeline(token) {
-  modalReturnPath = "/timeline";
-  setSEO({
-    title: "Timeline by year — The Long Box",
-    description: "Every year of the Marvel Earth-616 archive with its issue count and biggest series. Pick a year to filter the full reading order.",
-    path: "/timeline",
+// ---------- Views: home ----------
+function renderExplore() {
+  modalReturnPath = "/";
+  applyBaseSEO({
+    title: "The Long Box — Marvel Comics Reading Order, 1961 to 2026",
+    description: descHome(),
+    path: "/",
   });
-  skeletonSimplePage("Timeline", "Year by year", "Loading the archive to count each year.", 8);
-  return loadAllIssues().then(items => {
-    if (token !== routeToken) return;
-    pageArea.removeAttribute("aria-busy");
-    const yearMap = new Map();
-    items.forEach(it => {
-      if (!yearMap.has(it.y)) yearMap.set(it.y, { count: 0, series: new Map() });
-      const entry = yearMap.get(it.y);
-      entry.count++;
-      entry.series.set(it.series, (entry.series.get(it.series) || 0) + 1);
-    });
-    const years = [...yearMap.entries()].sort((a, b) => a[0] - b[0]);
-    const max = years.reduce((m, [, entry]) => Math.max(m, entry.count), 0);
-    pageArea.innerHTML = `
-      <header class="page-head">
-        <p class="page-kicker">Cover-date timeline</p>
-        <h1 class="page-title">Year by year</h1>
-        <p class="page-lede">${years.length} cover years, ${items.length.toLocaleString("en-US")} issues. Each block names the series with the most issues that year; open a year to filter the reading order.</p>
-      </header>
-      <div class="timeline-years">
-        ${years.map(([year, entry]) => {
-          const top = [...entry.series.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
-          const pct = Math.max(3, Math.round((entry.count / max) * 100));
-          return `<a class="year-block" href="/all?year=${year}" data-link aria-label="${year}: ${entry.count} issues, biggest series ${esc(top[0])}">
-            <span class="yb-year">${year}</span>
-            <span class="yb-count">${entry.count} issues</span>
-            <span class="yb-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>
-            <span class="yb-top">${esc(top[0])}</span>
+  pageArea.removeAttribute("aria-busy");
+  const yearCounts = (LB_META && LB_META.yearCounts) || {};
+  const years = Object.keys(yearCounts).map(Number).sort((a, b) => a - b);
+  const maxEra = Math.max.apply(null, MANIFEST.eras.map(e => e.count).concat([1]));
+  const FLAGSHIP = ["Fantastic Four", "Amazing Spider-Man", "Avengers", "Thor", "Iron Man", "X-Men", "Captain America", "Incredible Hulk", "Daredevil"]
+    .filter(n => SERIES_META[n]);
+  const writers = LB_META ? num(LB_META.writerCount) : "—";
+  const eventsCount = LB_META ? num(LB_META.eventCount) : "—";
+
+  pageArea.innerHTML = `
+    <section class="hero">
+      <p class="page-kicker">Earth-616 &middot; ${esc(MANIFEST.firstDate)}&ndash;${esc(MANIFEST.lastDate)} &middot; ${num(MANIFEST.issueCount)} issues</p>
+      <h1 class="hero-title">Every issue.<br><em>In the order it hit the stands.</em></h1>
+      <p class="hero-lede">A free reading order for Marvel's main continuity, from Fantastic Four #1 in 1961 to the newest issue in the archive. Find a series, jump to a year, or start at the beginning.</p>
+      <div class="hero-search" id="exploreHeroSearch">
+        <svg class="hero-search-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="1.8"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <label class="visually-hidden" for="exploreSearchInput">Find a series</label>
+        <input class="hero-search-input" id="exploreSearchInput" type="text" placeholder="Find a series, like X-Men or Daredevil" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="exploreSearchResults" aria-autocomplete="list">
+        <div class="hero-search-results" id="exploreSearchResults" role="listbox" aria-label="Search results" hidden></div>
+      </div>
+      <dl class="head-figures hero-figures">
+        <div><dt>Issues</dt><dd>${num(MANIFEST.issueCount)}</dd></div>
+        <div><dt>Series</dt><dd>${num(MANIFEST.seriesCount)}</dd></div>
+        <div><dt>Writers</dt><dd>${writers}</dd></div>
+        <div><dt>Event guides</dt><dd>${eventsCount}</dd></div>
+      </dl>
+    </section>
+
+    <section class="section" aria-labelledby="beginH">
+      <h2 class="section-title" id="beginH"><span class="section-num">01</span> Where to begin</h2>
+      <div class="card-grid">
+        <a class="start-card" href="/start" data-link><span class="start-card-name">Where to start</span><span class="start-card-meta">Six entry points, 1961 to now</span></a>
+        <a class="start-card" href="/paths" data-link><span class="start-card-name">Reading paths</span><span class="start-card-meta">Five short guided routes</span></a>
+        <a class="start-card" href="/events" data-link><span class="start-card-name">Event guides</span><span class="start-card-meta">${eventsCount} crossovers and tie-ins</span></a>
+        <a class="start-card" href="/timeline" data-link><span class="start-card-name">Timeline by year</span><span class="start-card-meta">Every cover year, counted</span></a>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="seriesH">
+      <h2 class="section-title" id="seriesH"><span class="section-num">02</span> Start a series</h2>
+      <div class="card-grid">
+        ${FLAGSHIP.map(name => {
+          const m = SERIES_META[name];
+          return `<a class="start-card" href="/series/${m.slug}" data-link><span class="start-card-name">${esc(name)}</span><span class="start-card-meta">${num(m.count)} issues &middot; ${m.first.y}&ndash;${m.last.y}</span></a>`;
+        }).join("")}
+      </div>
+      <p class="section-foot"><a class="text-link" href="/browse" data-link>All ${num(MANIFEST.seriesCount)} series &rarr;</a></p>
+    </section>
+
+    <section class="section" aria-labelledby="erasH">
+      <h2 class="section-title" id="erasH"><span class="section-num">03</span> The eras</h2>
+      <p class="section-note">Issue counts by era. Each band opens that era in the full reading order.</p>
+      <div class="era-list">
+        ${MANIFEST.eras.map(e => {
+          const pct = Math.max(2, Math.round((e.count / maxEra) * 100));
+          return `<a class="era-row" href="/all?era=${encodeURIComponent(e.name)}" data-link>
+            <span class="era-years">${esc(eraYear(e.from))}&ndash;${esc(eraYear(e.to))}</span>
+            <span class="era-name">${esc(e.name)}</span>
+            <span class="bar-track" aria-hidden="true"><i style="width:${pct}%"></i></span>
+            <span class="era-count">${num(e.count)} issues</span>
           </a>`;
         }).join("")}
       </div>
-    `;
+    </section>
+
+    <section class="section" aria-labelledby="yearH">
+      <h2 class="section-title" id="yearH"><span class="section-num">04</span> Browse by year</h2>
+      <div class="year-grid">
+        ${years.map(y => `<a class="year-chip" href="/all?year=${y}" data-link><span>${y}</span><em>${num(yearCounts[y])}</em></a>`).join("")}
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="quickH">
+      <h2 class="section-title" id="quickH"><span class="section-num">05</span> More from the archive</h2>
+      <div class="quick-links">
+        <a class="quick-link" href="/all" data-link>Full reading order</a>
+        <a class="quick-link" href="/all?imp=Essential" data-link>Essentials only</a>
+        <a class="quick-link" href="/all?focus=search" data-link>Search every issue</a>
+        <a class="quick-link" href="/creators" data-link>Creators</a>
+        <a class="quick-link" href="/stats" data-link>Archive stats</a>
+        <a class="quick-link" href="/lists" data-link>My lists</a>
+        <a class="quick-link" href="/about" data-link>About the project</a>
+        <button class="quick-link" type="button" id="homeRandomBtn">Open a random issue</button>
+      </div>
+    </section>
+  `;
+
+  const homeRandom = document.getElementById("homeRandomBtn");
+  if (homeRandom) homeRandom.addEventListener("click", openRandomIssue);
+
+  // ---- Hero search (combobox): series from the manifest, issues only if already loaded ----
+  const heroInput = document.getElementById("exploreSearchInput");
+  const heroResults = document.getElementById("exploreSearchResults");
+  let heroEntries = [];
+  let heroActive = 0;
+  let heroTimer = null;
+
+  function closeHero() {
+    heroResults.hidden = true;
+    heroResults.innerHTML = "";
+    heroEntries = [];
+    heroActive = 0;
+    heroInput.setAttribute("aria-expanded", "false");
+    heroInput.removeAttribute("aria-activedescendant");
+  }
+  function markHeroActive() {
+    heroResults.querySelectorAll('[role="option"]').forEach((row, i) => {
+      const on = i === heroActive;
+      row.classList.toggle("is-active", on);
+      row.setAttribute("aria-selected", String(on));
+      if (on) {
+        heroInput.setAttribute("aria-activedescendant", row.id);
+        if (row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+  function drawHeroResults(query) {
+    const q = query.trim();
+    if (q.length < 2) { closeHero(); return; }
+    const matches = [];
+    seriesMatches(q, 5).forEach(s => matches.push({ type: "series", s }));
+    if (ALL_CACHE.issues) {
+      searchItems(q, ALL_CACHE.issues).sort((a, b) => b.score - a.score).slice(0, 5).forEach(({ r }) => {
+        const item = ISSUE_LOOKUP.get(r.series + "#" + r.i);
+        if (item) matches.push({ type: "issue", item });
+      });
+    }
+    matches.push({ type: "all", q });
+    heroEntries = matches;
+    heroActive = 0;
+    let html = "";
+    if (matches.length === 1) {
+      html += `<p class="hero-result-empty">No series name matches &ldquo;${esc(q)}&rdquo;. Search every issue in the full reading order below.</p>`;
+    }
+    matches.forEach((m, i) => {
+      const id = "hero-opt-" + i;
+      if (m.type === "series") {
+        html += `<a id="${id}" class="hero-result" role="option" aria-selected="false" href="/series/${m.s.slug}" data-link>
+          <span class="hero-result-kind">Series</span>
+          <span class="hero-result-main"><span class="hero-result-series">${esc(m.s.name)}</span><span class="hero-result-meta">${num(m.s.count)} issues &middot; ${m.s.first.y}&ndash;${m.s.last.y}</span></span>
+        </a>`;
+      } else if (m.type === "issue") {
+        const it = m.item;
+        html += `<a id="${id}" class="hero-result" role="option" aria-selected="false" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link>
+          <span class="hero-result-kind">Issue</span>
+          <span class="hero-result-main"><span class="hero-result-series">${esc(it.series)} <b>#${esc(it.i)}</b></span><span class="hero-result-meta">${esc(it.d)} &middot; ${esc(it.v)}</span></span>
+        </a>`;
+      } else {
+        html += `<a id="${id}" class="hero-result-all" role="option" aria-selected="false" href="/all?q=${encodeURIComponent(m.q)}" data-link>
+          See all matches for &ldquo;${esc(m.q)}&rdquo; in the full reading order &rarr;
+        </a>`;
+      }
+    });
+    heroResults.innerHTML = html;
+    heroResults.hidden = false;
+    heroInput.setAttribute("aria-expanded", "true");
+    markHeroActive();
+  }
+  heroInput.addEventListener("input", () => {
+    clearTimeout(heroTimer);
+    const val = heroInput.value;
+    heroTimer = setTimeout(() => drawHeroResults(val), 120);
+  });
+  heroInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { heroInput.value = ""; closeHero(); return; }
+    if (heroResults.hidden || !heroEntries.length) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); heroActive = (heroActive + 1) % heroEntries.length; markHeroActive(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); heroActive = (heroActive - 1 + heroEntries.length) % heroEntries.length; markHeroActive(); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      const row = heroResults.querySelectorAll('[role="option"]')[heroActive];
+      if (row) navigate(row.getAttribute("href"));
+    } else if (e.key === "Tab") { closeHero(); }
   });
 }
 
-// ---------- Creator pages ----------
-function splitWriters(value) {
-  return String(value || "").split(/\s*,\s*/).map(name => name.trim()).filter(Boolean);
-}
-function nameSlug(name) {
-  return String(name || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "item";
-}
-const creatorSlug = nameSlug;
-const eventSlug = nameSlug;
-let CREATOR_INDEX = null;
-let CREATOR_INDEX_FOR = null;
-function creatorIndex(items) {
-  if (CREATOR_INDEX && CREATOR_INDEX_FOR === items) return CREATOR_INDEX;
-  const byName = new Map();
-  items.forEach(it => {
-    const enr = enrichmentFor(it);
-    splitWriters(enr && enr.w).forEach(name => {
-      if (!byName.has(name)) byName.set(name, []);
-      const list = byName.get(name);
-      const last = list[list.length - 1];
-      if (!last || last.series !== it.series || last.i !== it.i) list.push(it);
-    });
+// ---------- Views: series index (/browse) ----------
+function renderBrowse() {
+  modalReturnPath = "/browse";
+  applyBaseSEO({
+    title: "All Series — Marvel Comics Reading Order | The Long Box",
+    description: `Every Marvel series in publication order on The Long Box: ${num(MANIFEST.seriesCount)} titles and ${num(MANIFEST.issueCount)} issues, ${MANIFEST.firstDate} to ${MANIFEST.lastDate}.`,
+    path: "/browse",
+    crumbs: [{ name: "All series", path: "/browse" }],
+    schema: { "@type": "CollectionPage", name: "All Series", numberOfItems: MANIFEST.seriesCount },
   });
-  const names = [...byName.keys()].sort();
-  const used = new Set();
-  const list = names.map(name => {
-    let slug = creatorSlug(name);
-    if (used.has(slug)) {
-      let n = 2;
-      while (used.has(slug + "-" + n)) n++;
-      slug = slug + "-" + n;
+  pageArea.removeAttribute("aria-busy");
+  const params = new URLSearchParams(window.location.search);
+  const state = {
+    q: params.get("q") || "",
+    letter: params.get("letter") || "all",
+    sort: params.get("sort") || "az",
+    page: Math.max(1, parseInt(params.get("page"), 10) || 1),
+  };
+  const readMap = seriesReadMap();
+  const allSeries = MANIFEST.series;
+  const letters = ["all", "#"].concat("ABCDEFGHIJKLMNOPQRSTUVWXYZ".split(""));
+  const sortOptions = [["az", "A to Z"], ["za", "Z to A"], ["issues", "Most issues"], ["newest", "Newest first"], ["oldest", "Oldest first"]];
+  const sorters = {
+    az: (a, b) => a.name.localeCompare(b.name),
+    za: (a, b) => b.name.localeCompare(a.name),
+    issues: (a, b) => b.count - a.count || a.name.localeCompare(b.name),
+    newest: (a, b) => b.last.y - a.last.y || a.name.localeCompare(b.name),
+    oldest: (a, b) => a.first.y - b.first.y || a.name.localeCompare(b.name),
+  };
+
+  pageArea.innerHTML = `
+    <header class="page-head">
+      <p class="page-kicker">Series index &middot; Earth-616</p>
+      <h1 class="page-title">All series</h1>
+      <p class="page-lede">${num(MANIFEST.seriesCount)} series, ${num(MANIFEST.issueCount)} issues, ${esc(MANIFEST.firstDate)} to ${esc(MANIFEST.lastDate)}. Open a series to read its issues in cover-date order.</p>
+    </header>
+    <div class="browse-controls">
+      <label class="field browse-search"><span class="field-label">Filter series</span><input id="browseQ" class="field-input" type="search" autocomplete="off" placeholder="Part of a series name" value="${esc(state.q)}"></label>
+      <label class="field field-sort"><span class="field-label">Sort</span><select id="browseSort" class="field-select">${sortOptions.map(([v, l]) => `<option value="${v}"${state.sort === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+    </div>
+    <div class="letter-row" role="group" aria-label="Filter by first letter">
+      ${letters.map(l => `<button class="letter-chip" type="button" data-letter="${l}" aria-pressed="${state.letter === l}" aria-label="${l === "all" ? "All letters" : l === "#" ? "Numbers and symbols" : "Letter " + l}">${l === "all" ? "All" : l}</button>`).join("")}
+    </div>
+    <p class="result-count" role="status" id="browseCount" tabindex="-1"></p>
+    <h2 class="visually-hidden">Series</h2>
+    <div class="series-list" id="seriesList"></div>
+    <div class="pager-host" id="browsePager"></div>`;
+
+  const listEl = document.getElementById("seriesList");
+  const countEl = document.getElementById("browseCount");
+  const pagerEl = document.getElementById("browsePager");
+  const searchInput = document.getElementById("browseQ");
+  const sortSelect = document.getElementById("browseSort");
+  const letterRow = pageArea.querySelector(".letter-row");
+  let filtered = [];
+
+  function computeFiltered() {
+    const q = normalize(state.q);
+    const list = allSeries.filter(s => {
+      if (q && !normalize(s.name).includes(q)) return false;
+      if (state.letter !== "all") {
+        const first = (s.name || "").trim().charAt(0).toUpperCase();
+        if (state.letter === "#") { if (/[A-Z]/.test(first)) return false; }
+        else if (first !== state.letter) return false;
+      }
+      return true;
+    });
+    list.sort(sorters[state.sort] || sorters.az);
+    return list;
+  }
+  function syncURL() {
+    replaceURLParams({
+      q: state.q, letter: state.letter,
+      sort: state.sort === "az" ? "" : state.sort,
+      page: state.page > 1 ? state.page : "",
+    });
+  }
+  function syncChips() {
+    letterRow.querySelectorAll(".letter-chip").forEach(btn => {
+      btn.setAttribute("aria-pressed", String(btn.getAttribute("data-letter") === state.letter));
+    });
+  }
+  function focusBrowseTop() {
+    const top = listEl.getBoundingClientRect().top + window.scrollY - 84;
+    window.scrollTo({ top: Math.max(0, top), behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    countEl.focus({ preventScroll: true });
+  }
+  function draw() {
+    const total = filtered.length;
+    const pages = Math.max(1, Math.ceil(total / SERIES_PER_PAGE));
+    if (state.page > pages) state.page = pages;
+    if (state.page < 1) state.page = 1;
+    syncURL();
+    syncChips();
+    const start = (state.page - 1) * SERIES_PER_PAGE;
+    const slice = filtered.slice(start, start + SERIES_PER_PAGE);
+    countEl.textContent = total
+      ? `Showing ${num(start + 1)}\u2013${num(start + slice.length)} of ${num(total)} series${pages > 1 ? ` \u00b7 page ${state.page} of ${pages}` : ""}.`
+      : "No series match these filters.";
+    if (!total) {
+      listEl.innerHTML = `<p class="empty-msg">No series match these filters. Clear the search or pick another letter.</p>`;
+    } else {
+      listEl.innerHTML = slice.map(s => {
+        const done = readMap.get(s.name) || 0;
+        const pct = s.count ? Math.min(100, Math.round((done / s.count) * 100)) : 0;
+        return `<a class="series-row" href="/series/${s.slug}" data-link>
+          <span class="series-row-name">${esc(s.name)}</span>
+          <span class="series-row-meta">${num(s.count)} issue${s.count === 1 ? "" : "s"}</span>
+          <span class="series-row-years">${s.first.y}&ndash;${s.last.y}</span>
+          ${pct ? `<span class="bar-track" aria-hidden="true"><i style="width:${pct}%"></i></span><span class="series-row-pct">${pct}%</span>` : `<span class="series-row-bar" aria-hidden="true"></span><span class="series-row-pct"></span>`}
+        </a>`;
+      }).join("");
     }
-    used.add(slug);
-    return { name, slug, items: byName.get(name) };
+    renderPager(pagerEl, state.page, pages, (n) => { state.page = n; draw(); focusBrowseTop(); }, "Series pages");
+  }
+
+  let browseTimer;
+  searchInput.addEventListener("input", () => {
+    clearTimeout(browseTimer);
+    const val = searchInput.value;
+    browseTimer = setTimeout(() => {
+      state.q = val;
+      state.page = 1;
+      filtered = computeFiltered();
+      draw();
+    }, 160);
   });
-  const bySlug = new Map(list.map(entry => [entry.slug, entry]));
-  CREATOR_INDEX = { list, bySlug };
-  CREATOR_INDEX_FOR = items;
-  return CREATOR_INDEX;
+  sortSelect.addEventListener("change", () => {
+    state.sort = sortSelect.value;
+    state.page = 1;
+    filtered = computeFiltered();
+    draw();
+  });
+  letterRow.addEventListener("click", (e) => {
+    const btn = e.target.closest(".letter-chip");
+    if (!btn) return;
+    state.letter = btn.getAttribute("data-letter") || "all";
+    state.page = 1;
+    filtered = computeFiltered();
+    draw();
+  });
+
+  filtered = computeFiltered();
+  draw();
 }
-function renderCreators(token) {
-  modalReturnPath = "/creators";
-  setSEO({
-    title: "Comic creators — The Long Box",
-    description: "Every credited writer in The Long Box archive, with issue counts and a page for each writer.",
-    path: "/creators",
+
+// ---------- Views: full reading order (/all) ----------
+function timelineStrip(issues, activeYear) {
+  const counts = new Map();
+  issues.forEach(it => counts.set(it.y, (counts.get(it.y) || 0) + 1));
+  const years = Array.from(counts.keys()).sort((a, b) => a - b);
+  if (!years.length) return "";
+  const links = years.map(y => `<a class="tl-year${String(activeYear) === String(y) ? " is-active" : ""}" href="/all?year=${y}" data-link><span>${y}</span><em>${counts.get(y)}</em></a>`).join("");
+  return `<nav class="timeline-strip" aria-label="Jump to a cover year">${links}</nav>`;
+}
+
+function renderAll(params, deep, token) {
+  modalReturnPath = "/all";
+  applyBaseSEO({
+    title: "Full Reading Order — Every Marvel Issue in Publication Order | The Long Box",
+    description: `All ${num(MANIFEST.issueCount)} Marvel Earth-616 issues in publication order, interleaved month by month from Fantastic Four #1 (1961) to ${MANIFEST.lastDate}.`,
+    path: "/all",
+    crumbs: [{ name: "Full reading order", path: "/all" }],
+    schema: { "@type": "CollectionPage", name: "Full Reading Order", numberOfItems: MANIFEST.issueCount },
   });
-  skeletonSimplePage("Creators", "Every credited writer", "Reading the writer field from every issue.", 8);
+  if (!ALL_CACHE.issues) {
+    skeletonListPage("Cover-date order", "The full reading order",
+      `${num(MANIFEST.issueCount)} issues across ${num(MANIFEST.seriesCount)} series. Loading by era...`);
+  }
   return loadAllIssues().then(items => {
     if (token !== routeToken) return;
     pageArea.removeAttribute("aria-busy");
-    const { list } = creatorIndex(items);
-    const sorted = list.slice().sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name));
+    const state = readStateFromParams(params);
     pageArea.innerHTML = `
       <header class="page-head">
-        <p class="page-kicker">Creators &middot; writers</p>
-        <h1 class="page-title">Every credited writer</h1>
-        <p class="page-lede">${list.length.toLocaleString("en-US")} writers, split from the writer field on ${items.length.toLocaleString("en-US")} issues. Co-writer credits are counted for each name.</p>
+        <p class="page-kicker">Cover-date order &middot; every series interleaved</p>
+        <h1 class="page-title">The full reading order</h1>
+        <p class="page-lede">Every catalogued issue, sorted by the month it hit the stands. ${num(items.length)} issues across ${num(MANIFEST.seriesCount)} series.</p>
       </header>
-      <div class="directory-filter">
-        <label for="creatorFilter">Filter writers</label>
-        <input id="creatorFilter" type="search" placeholder="Find a writer" autocomplete="off" aria-controls="creatorResults">
-        <span id="creatorFilterCount" role="status" aria-live="polite">${list.length.toLocaleString("en-US")} writers</span>
-      </div>
-      <div class="creator-list" id="creatorResults">
-        ${sorted.map((entry, i) => `<a class="creator-row" href="/creator/${entry.slug}" data-link>
-          <span class="creator-rank">${String(i + 1).padStart(3, "0")}</span>
-          <span class="creator-name">${esc(entry.name)}</span>
-          <span class="creator-meta">${entry.items.length.toLocaleString("en-US")} issues</span>
-        </a>`).join("")}
-      </div>
-    `;
-    const filter = document.getElementById("creatorFilter");
-    const rows = [...document.querySelectorAll(".creator-row")];
-    filter.addEventListener("input", () => {
-      const query = filter.value.trim().toLowerCase();
-      let visible = 0;
-      rows.forEach((row, i) => {
-        const show = sorted[i].name.toLowerCase().includes(query);
-        row.hidden = !show;
-        if (show) visible++;
-      });
-      document.getElementById("creatorFilterCount").textContent = `${visible.toLocaleString("en-US")} writers`;
+      ${timelineStrip(items, state.year)}
+      <p class="timeline-jump"><a class="text-link" href="/timeline" data-link>Open the year-by-year timeline &rarr;</a></p>
+      <div id="allBrowserHost"></div>`;
+    mountIssueBrowser(document.getElementById("allBrowserHost"), {
+      items: items,
+      params: params,
+      showSeries: true,
+      baseSeries: null,
+      returnPath: "/all",
+      deepFind: deep ? (it) => it.series === deep.series && String(it.i) === String(deep.issue) : null,
+      deepFindMissing: deep ? "That issue is not in the current filtered list." : null,
+      focusSearch: params.get("focus") === "search" && !deep,
     });
   });
 }
-function renderCreator(slug, token) {
-  modalReturnPath = "/creators";
-  skeletonSimplePage("Creator", "Loading writer", "Collecting this writer's issues.", 7);
-  return loadAllIssues().then(items => {
+
+// ---------- Views: series page ----------
+function renderSeries(name, modalIssue, params, token) {
+  if (!SERIES_META[name]) { renderNotFound(); return Promise.resolve(); }
+  const meta = SERIES_META[name];
+  modalReturnPath = buildPath("series", { seriesName: name });
+  applyBaseSEO({
+    path: "/series/" + meta.slug,
+    title: `${meta.name} Reading Order (${meta.first.y}\u2013${meta.last.y}) | The Long Box`,
+    description: `Every issue of ${meta.name} in publication order: ${meta.count} issue${meta.count === 1 ? "" : "s"}, ${meta.first.y} to ${meta.last.y}. Part of The Long Box Marvel Earth-616 reading guide.`,
+    crumbs: [{ name: "Series index", path: "/browse" }, { name: meta.name, path: "/series/" + meta.slug }],
+    schema: { "@type": "CollectionPage", name: `${meta.name} \u2014 Reading Order`, numberOfItems: meta.count },
+  });
+  if (!SERIES_CACHE.has(name)) skeletonListPage(meta.era, name, `${meta.count} issues, ${meta.first.d} to ${meta.last.d}.`);
+  return loadSeriesIssues(name).then(items => {
     if (token !== routeToken) return;
+    if (!items.length) { renderNotFound(); return; }
     pageArea.removeAttribute("aria-busy");
-    const entry = creatorIndex(items).bySlug.get(slug);
-    if (!entry) { renderNotFound(); return; }
-    const issues = entry.items;
-    const first = issues[0], last = issues[issues.length - 1];
-    const filterHref = "/all?writer=" + encodeURIComponent(entry.name);
-    const groups = new Map();
-    issues.forEach(it => {
-      if (!groups.has(it.series)) groups.set(it.series, []);
-      groups.get(it.series).push(it);
-    });
-    setSEO({
-      title: `${entry.name} — The Long Box`,
-      description: `Every issue credited to ${entry.name} in The Long Box reading order, grouped by series.`,
-      path: "/creator/" + entry.slug,
-    });
+    const eraList = [];
+    items.forEach(it => { if (!eraList.includes(it.v)) eraList.push(it.v); });
+    const seriesRead = readCountFor(items);
+    const seriesPct = items.length ? Math.round((seriesRead / items.length) * 100) : 0;
     pageArea.innerHTML = `
       <header class="page-head">
-        <p class="page-kicker">Creator &middot; writer</p>
-        <h1 class="page-title">${esc(entry.name)}</h1>
-        <p class="page-lede">${issues.length.toLocaleString("en-US")} issues across ${groups.size} series, ${first.y}&ndash;${last.y}.</p>
+        <p class="page-kicker">${esc(eraList.join(" \u00b7 "))}</p>
+        <h1 class="page-title">${esc(name)}</h1>
+        <p class="page-lede">${num(items.length)} issue${items.length === 1 ? "" : "s"}, ${esc(meta.first.d)} to ${esc(meta.last.d)}. Read in cover-date order, or filter the list below.</p>
+        <dl class="head-figures">
+          <div><dt>Issues</dt><dd>${num(items.length)}</dd></div>
+          <div><dt>First</dt><dd>#${esc(items[0].i)} &middot; ${esc(items[0].d)}</dd></div>
+          <div><dt>Latest</dt><dd>#${esc(items[items.length - 1].i)} &middot; ${esc(items[items.length - 1].d)}</dd></div>
+        </dl>
+        <div class="series-progress" aria-label="Series reading progress">
+          <div class="sp-head"><span>Series progress</span><span id="spLabel">${num(seriesRead)} of ${num(items.length)} read</span></div>
+          <div class="progress-track"><i id="spFill" style="width:${seriesPct}%"></i></div>
+        </div>
         <div class="creator-actions">
-          <a class="ghost-btn" href="${filterHref}" data-link>Open in full reading order</a>
-          <button class="ghost-btn" id="addCreatorList" type="button">Add all to a list</button>
+          <button class="btn btn-ghost" id="addSeriesList" type="button">Add all ${num(items.length)} issues to a list</button>
         </div>
       </header>
-      <div class="creator-groups">
-        ${[...groups.entries()].map(([series, seriesIssues]) => `
-          <section class="creator-group">
-            <h2 class="creator-group-head">
-              <a href="/series/${slugify(series)}" data-link>${esc(series)}</a>
-              <span>${seriesIssues.length} issue${seriesIssues.length === 1 ? "" : "s"} &middot; ${seriesIssues[0].y}&ndash;${seriesIssues[seriesIssues.length - 1].y}</span>
-            </h2>
-            <div class="creator-issues">
-              ${seriesIssues.map(it => `<a class="creator-issue" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link>
-                <span class="ci-num">#${esc(it.i)}</span>
-                <span class="ci-date">${esc(it.d)}</span>
-              </a>`).join("")}
+      <div id="seriesBrowserHost"></div>`;
+    currentSeriesProgress = { items: items, fillEl: document.getElementById("spFill"), labelEl: document.getElementById("spLabel") };
+    const addSeriesBtn = document.getElementById("addSeriesList");
+    if (addSeriesBtn) addSeriesBtn.addEventListener("click", () => addToListDialog(items.map(it => ({ series: it.series, i: it.i }))));
+    mountIssueBrowser(document.getElementById("seriesBrowserHost"), {
+      items: items,
+      params: params,
+      showSeries: false,
+      baseSeries: name,
+      returnPath: buildPath("series", { seriesName: name }),
+      deepFind: modalIssue ? (it) => it.series === name && String(it.i) === String(modalIssue) : null,
+      deepFindMissing: modalIssue ? `Issue #${modalIssue} is not in the current filtered list.` : null,
+      focusSearch: false,
+    });
+  });
+}
+
+// ---------- Views: not found ----------
+function renderNotFound() {
+  modalReturnPath = "/";
+  applyBaseSEO({
+    title: "Page Not Found — The Long Box",
+    description: "That page is not in the archive. Browse every Marvel Earth-616 series and issue in publication order.",
+    path: "/",
+    noindex: true,
+  });
+  pageArea.removeAttribute("aria-busy");
+  pageArea.innerHTML = `
+    <header class="page-head">
+      <p class="page-kicker">404</p>
+      <h1 class="page-title">Not in the archive</h1>
+      <p class="page-lede">That series or page does not exist. <a class="text-link" href="/" data-link>Go to the front page</a> or <a class="text-link" href="/browse" data-link>browse all series</a>.</p>
+    </header>`;
+}
+
+// ---------- Views: about ----------
+function renderAbout() {
+  modalReturnPath = "/about";
+  applyBaseSEO({
+    title: "About The Long Box — A Fan-Made Marvel Reading Guide",
+    description: "What The Long Box is, how the importance tiers and event tags work, the eras covered, and the plan for the archive. Fan-made and not affiliated with Marvel.",
+    path: "/about",
+    crumbs: [{ name: "About", path: "/about" }],
+    schema: { "@type": "AboutPage", name: "About The Long Box" },
+  });
+  pageArea.removeAttribute("aria-busy");
+  const impRows = [
+    ["Essential", "Core to Marvel Universe continuity &mdash; origin stories, major first appearances, foundational events."],
+    ["Major", "Significant continuity impact &mdash; key villain debuts, major status-quo shifts, crossover chapters."],
+    ["Recommended", "Enjoyable and continuity-relevant, not strictly required."],
+    ["Semi Optional", "Minor continuity relevance; safe to skip without losing the throughline."],
+    ["Optional", "Standalone or minor stories with little lasting impact."],
+    ["Reference Only", "Included for completeness; largely irrelevant to ongoing continuity."],
+  ];
+  const tagRows = [
+    ["Origin", "The character's origin story is told or retold."],
+    ["First Appearance", "A character, team, or concept appears for the first time."],
+    ["Major Villain Debut", "A recurring antagonist's first appearance."],
+    ["Team Formation", "A team is formed, reformed, or its roster changes significantly."],
+    ["Crossover", "Story spans multiple series or issues."],
+    ["Major Event", "Part of a line-wide crossover event."],
+    ["Character Death", "A named character dies."],
+    ["Character Return", "A previously absent character reappears."],
+    ["Costume Change", "A significant costume or identity change."],
+    ["Status Quo Change", "A lasting change to a character's or team's situation."],
+    ["Final Issue", "The last issue of a volume/series before cancellation, retitling, or renumbering."],
+    ["Series Rename", "A title is renamed or relaunched."],
+    ["Annual", "An Annual-format issue."],
+    ["Tie In", "A tie-in issue necessary to follow a crossover event."],
+    ["Number One Issue", "A #1 issue (new series, relaunch, or renumbering)."],
+  ];
+  pageArea.innerHTML = `
+    <header class="page-head">
+      <p class="page-kicker">About this project</p>
+      <h1 class="page-title">About The Long Box</h1>
+      <p class="page-lede">A hand-curated Marvel Comics reading order guide, growing one era at a time.</p>
+    </header>
+
+    <section class="section prose">
+      <h2 class="section-title"><span class="section-num">01</span> What is The Long Box?</h2>
+      <p>The Long Box is a complete, publication-order <strong>Marvel Comics reading guide</strong>. The goal is a single, unambiguous <strong>comic book reading order</strong> for the whole of Marvel's published history &mdash; not just one corner of it. Right now that means <strong>Earth-616</strong>, the primary continuity where nearly every classic Marvel story unfolds: from <em>Fantastic Four</em> #1 in November 1961 through 2026, every issue of every series is catalogued here, alongside its era, key issues, writers, and tags. Earth-616 is the starting point, not the ceiling.</p>
+    </section>
+
+    <section class="section prose">
+      <h2 class="section-title"><span class="section-num">02</span> Why this guide exists</h2>
+      <p>Marvel's shared universe is one of the great achievements of modern storytelling &mdash; and also one of the most intimidating to approach. Between crossovers, tie-ins, character debuts, and status-quo shifts, the natural question "where do I start?" often has no obvious answer. The Long Box exists to make that answer plain: read every issue in the order it was originally published, and let Marvel's <strong>publication order</strong> reveal the shared world as its readers first experienced it.</p>
+      <p>This site is a fan-made project. It exists to celebrate the writers, artists, and editors who built these universes, and to help readers navigate a <strong>comic book timeline</strong> without needing spreadsheets, forum threads, or half-broken wiki pages.</p>
+    </section>
+
+    <section class="section prose">
+      <h2 class="section-title"><span class="section-num">03</span> How to use The Long Box</h2>
+      <ul>
+        <li><strong>Browse by series.</strong> Every series currently catalogued has its own page with a full <strong>comic chronology</strong>, writer credits, and key-issue markers.</li>
+        <li><strong>Read in publication order.</strong> The <em>Full reading order</em> view interleaves every series month by month &mdash; the closest thing to reading Marvel the way its earliest fans did.</li>
+        <li><strong>Search universally.</strong> The search understands series names, issue numbers, years, eras, writers, keywords, and even partial phrases or shorthand. Try "Stan Lee", "x men 1963", "asm", or "doom".</li>
+        <li><strong>Filter by importance and writer.</strong> Every issue is tagged Essential, Major, Recommended, Semi Optional, Optional, or Reference Only, and you can select several tiers or eras at once &mdash; so you can plan the reading path that fits your time.</li>
+        <li><strong>Track your progress.</strong> Tap the marker on any issue to record it as read. Your progress lives in this browser and never leaves it.</li>
+      </ul>
+    </section>
+
+    <section class="section prose">
+      <h2 class="section-title"><span class="section-num">04</span> What do the importance tiers mean?</h2>
+      <p>Every issue is rated on how important it is to the overall storyline, so you can choose how deep to go:</p>
+      <table class="rule-table"><tbody>
+        ${impRows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}
+      </tbody></table>
+    </section>
+
+    <section class="section prose">
+      <h2 class="section-title"><span class="section-num">05</span> What do the event tags mean?</h2>
+      <p>Issues can carry one or more tags marking what kind of moment they are:</p>
+      <table class="rule-table"><tbody>
+        ${tagRows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}
+      </tbody></table>
+    </section>
+
+    <section class="section prose">
+      <h2 class="section-title"><span class="section-num">06</span> Eras covered so far</h2>
+      <p>The archive currently covers ${MANIFEST.eras.length} publication eras of Earth-616, ${num(MANIFEST.issueCount)} issues in all:</p>
+      <ul>
+        ${MANIFEST.eras.map(era => {
+          const r = eraRange(era.name);
+          return `<li><strong>${esc(era.name)} (${esc(r.from)} &ndash; ${esc(r.to)}).</strong> ${ERA_NOTES[era.name] || ""} ${num(eraCount(era.name))} issues.</li>`;
+        }).join("")}
+      </ul>
+    </section>
+
+    <section class="section prose">
+      <h2 class="section-title"><span class="section-num">07</span> What a good reading path looks like</h2>
+      <p>There is no single correct <strong>Marvel reading path</strong>, but a common approach is to start with <em>Fantastic Four</em> and <em>Amazing Spider-Man</em>, then let the crossovers pull you outward. Follow the "Essential" badge to hit every landmark first appearance, origin, and <strong>Marvel event</strong>; return later for the Recommended and Semi Optional issues that fill in the texture. For a purist experience, use <em>Full reading order</em> and read one month at a time.</p>
+    </section>
+
+    <section class="section prose">
+      <h2 class="section-title"><span class="section-num">08</span> A note on scope</h2>
+      <p>The Long Box is being built one era at a time, in order, rather than all at once &mdash; depth and accuracy first, breadth after. Earth-616 now runs from the Silver Age through the Modern Age, and the newest volume is still being filled in issue by issue. The plan from here runs outward: the <strong>Ultimate Universe</strong>, <strong>What If</strong> and other alternate realities, and eventually &mdash; further down the road &mdash; other publishers and comic universes beyond Marvel. Earth-616 is where this guide starts, not where the idea of it ends.</p>
+      <p>This site is not affiliated with Marvel Entertainment or any publisher. All character names, series titles, and trademarks belong to their respective owners. The Long Box is a fan-made educational and archival resource created out of love for comics.</p>
+    </section>
+  `;
+}
+
+// ---------- Views: where to start ----------
+function renderStart(token) {
+  modalReturnPath = "/start";
+  applyBaseSEO({
+    title: "Where to Start — Marvel Reading Order for New Readers | The Long Box",
+    description: "Six guided entry points into the Marvel Earth-616 reading order: the 1961 beginning, 1975, the big events, a modern number one, a short run and the newest issues.",
+    path: "/start",
+    crumbs: [{ name: "Where to start", path: "/start" }],
+    schema: { "@type": "WebPage", name: "Where to Start — Marvel Reading Order for New Readers" },
+  });
+  skeletonSimplePage("Where to start", "Pick an entry point", "Loading the archive to find real issues to start from.", 6);
+  return loadAllIssues().then(items => {
+    if (token !== routeToken) return;
+    pageArea.removeAttribute("aria-busy");
+    const byKey = new Map(items.map(it => [it.series + "#" + it.i, it]));
+    const find = (series, issue) => byKey.get(series + "#" + issue);
+    const firstOfSeries = (name) => items.find(it => it.series === name);
+    const tagHas = (item, tag) => !!item && tagList(item.tags).includes(tag);
+    const link = (item) => `<a class="stop-link" href="/all/${slugify(item.series)}/${encodeURIComponent(item.i)}" data-link>
+      <span class="stop-link-name">${esc(item.series)} <b>#${esc(item.i)}</b></span>
+      <span class="stop-link-meta">${esc(item.d)} &middot; ${esc(item.v)}</span>
+    </a>`;
+    const stops = [];
+
+    const firstIssues = [find("Fantastic Four", "1"), find("Amazing Fantasy", "15"), find("Avengers", "1")].filter(Boolean);
+    stops.push({
+      title: "The beginning",
+      reason: `The archive opens in ${items[0].d}. These first issues introduce the shared universe from the ground floor.`,
+      links: (firstIssues.length ? firstIssues : items.slice(0, 3)).map(link).join(""),
+    });
+
+    const bronze = [find("Giant-Size X-Men", "1"), find("X-Men", "94"), find("Iron Fist", "1")].filter(Boolean);
+    const bronzeFallback = items.filter(it => it.y === 1975).slice(0, 3);
+    const bronzeCount = items.filter(it => it.y === 1975).length;
+    stops.push({
+      title: "Jump to 1975",
+      reason: `${num(bronzeCount)} issues carry a 1975 cover date, the start of a new wave of titles. A reader can enter here without the fourteen years before it.`,
+      links: (bronze.length ? bronze : bronzeFallback).map(link).join(""),
+    });
+
+    // Event series, not tie-ins: the series' own first issue must carry the
+    // Major Event tag, and a long event family counts once.
+    const eventCounts = new Map();
+    let eventIssueCount = 0;
+    items.forEach(it => {
+      if (!tagHas(it, "Major Event")) return;
+      eventIssueCount++;
+      eventCounts.set(it.series, (eventCounts.get(it.series) || 0) + 1);
+    });
+    const eventFamilies = new Set();
+    const eventLinks = [];
+    [...eventCounts.entries()]
+      // Tie-in lines usually carry a colon ("Event: The Fearless"); the main
+      // event series does not. This keeps the entry points to real events.
+      .filter(([name, count]) => count >= 7 && !name.includes(":") && tagHas(firstOfSeries(name), "Major Event"))
+      .sort((a, b) => b[1] - a[1])
+      .forEach(([name]) => {
+        const family = name.replace(/\s*\(\d{4}\)$/, "").replace(/^Marvel Super Heroes /, "");
+        if (eventFamilies.has(family) || eventLinks.length >= 3) return;
+        eventFamilies.add(family);
+        eventLinks.push(firstOfSeries(name));
+      });
+    if (eventLinks.length) {
+      stops.push({
+        title: "The big events",
+        reason: `${num(eventIssueCount)} issues in the archive are tagged Major Event. Each link below is the first issue of an event series; follow one forward.`,
+        links: eventLinks.filter(Boolean).map(link).join(""),
+      });
+    }
+
+    const modernAll = items.filter(it => it.y >= 2016 && tagHas(it, "Number One Issue"));
+    const modernStrong = modernAll.filter(it => it.imp === "Essential" || it.imp === "Major");
+    const modern = (modernStrong.length >= 3 ? modernStrong : modernAll).slice(0, 3);
+    if (modern.length) {
+      stops.push({
+        title: "A modern number one",
+        reason: `${num(modernAll.length)} issues from 2016 onward are tagged as a number one. A fresh first issue is the cleanest modern entry.`,
+        links: modern.map(link).join(""),
+      });
+    }
+
+    const shortRun = MANIFEST.series
+      .filter(s => /Limited Series/i.test(s.name) && s.count >= 4 && s.count <= 12)
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))[0];
+    if (shortRun) {
+      const runIssues = items.filter(it => it.series === shortRun.name).slice(0, 3);
+      stops.push({
+        title: "One short run",
+        reason: `${shortRun.name} runs ${shortRun.count} issues, ${shortRun.first.d} to ${shortRun.last.d}. A complete story without a long crossover chain.`,
+        links: runIssues.map(link).join("") + `<a class="stop-link" href="/series/${shortRun.slug}" data-link>
+          <span class="stop-link-name">All ${esc(shortRun.name)} issues</span>
+          <span class="stop-link-meta">${shortRun.count} issues &middot; series page</span>
+        </a>`,
+      });
+    }
+
+    const latest = items.slice(-3).reverse();
+    stops.push({
+      title: "The newest issues",
+      reason: `The archive ends at ${items[items.length - 1].d}. Start here to follow the current line rather than its history.`,
+      links: latest.map(link).join(""),
+    });
+
+    pageArea.innerHTML = `
+      <header class="page-head">
+        <p class="page-kicker">Where to start</p>
+        <h1 class="page-title">Six ways in</h1>
+        <p class="page-lede">The archive is ${num(MANIFEST.issueCount)} issues deep. Pick one of these entry points and read forward; the full order is always one click away.</p>
+      </header>
+      <div class="stops">
+        ${stops.map((stop, i) => `
+          <section class="stop">
+            <span class="stop-num" aria-hidden="true">${String(i + 1).padStart(2, "0")}</span>
+            <div class="stop-body">
+              <h2 class="stop-title">${esc(stop.title)}</h2>
+              <p class="stop-reason">${esc(stop.reason)}</p>
+              <div class="stop-links">${stop.links}</div>
             </div>
           </section>`).join("")}
       </div>
+      <p class="section-foot">Want the numbers behind the archive? <a class="text-link" href="/stats" data-link>See the statistics</a>.</p>
     `;
-    const addBtn = document.getElementById("addCreatorList");
-    if (addBtn) addBtn.addEventListener("click", () => addToListDialog(issues.map(it => ({ series: it.series, i: it.i }))));
   });
 }
 
-// ---------- Event pages ----------
-let EVENT_INDEX = null;
-let EVENT_INDEX_FOR = null;
-function eventIndex(items) {
-  if (EVENT_INDEX && EVENT_INDEX_FOR === items) return EVENT_INDEX;
-  const map = new Map();
-  items.forEach(it => {
-    tagList(it.tags).forEach(tag => {
-      const m = tag.match(/^(Tie In|Crossover)\s*:\s*(.+)$/i);
-      if (!m) return;
-      const name = normaliseEventName(m[2]);
-      if (!name) return;
-      if (!map.has(name)) map.set(name, { name, items: [], main: [], tie: [] });
-      const entry = map.get(name);
-      if (!entry.items.some(x => x.series === it.series && x.i === it.i)) entry.items.push(it);
-      const bucket = /^Crossover/i.test(m[1]) ? entry.main : entry.tie;
-      if (!bucket.some(x => x.series === it.series && x.i === it.i)) bucket.push(it);
-    });
-  });
-  const list = [...map.values()];
-  list.forEach(entry => {
-    entry.items.sort(byCoverDate);
-    entry.main.sort(byCoverDate);
-    entry.tie.sort(byCoverDate);
-    const mainKeys = new Set(entry.main.map(it => it.series + "#" + it.i));
-    entry.tie = entry.tie.filter(it => !mainKeys.has(it.series + "#" + it.i));
-  });
-  const names = list.map(e => e.name).sort();
-  const used = new Set();
-  const bySlug = new Map();
-  names.forEach(name => {
-    let slug = eventSlug(name);
-    if (used.has(slug)) {
-      let n = 2;
-      while (used.has(slug + "-" + n)) n++;
-      slug = slug + "-" + n;
-    }
-    used.add(slug);
-    const entry = list.find(e => e.name === name);
-    entry.slug = slug;
-    bySlug.set(slug, entry);
-  });
-  list.sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name));
-  EVENT_INDEX = { list, bySlug };
-  EVENT_INDEX_FOR = items;
-  return EVENT_INDEX;
-}
-function renderEvents(token) {
-  modalReturnPath = "/events";
-  setSEO({
-    title: "Event guides — The Long Box",
-    description: "Every event named in The Long Box tags, with issue counts and a guide for each event.",
-    path: "/events",
-  });
-  skeletonSimplePage("Events", "Event guides", "Building the event list from real issue tags.", 8);
-  return loadAllIssues().then(items => {
-    if (token !== routeToken) return;
-    pageArea.removeAttribute("aria-busy");
-    const { list } = eventIndex(items);
-    pageArea.innerHTML = `
-      <header class="page-head">
-        <p class="page-kicker">Events &middot; ${list.length} names</p>
-        <h1 class="page-title">Event guides</h1>
-        <p class="page-lede">Every event name that exists in the issue tags, with its issue count and year span. Open one to see the main series and the tie-ins.</p>
-      </header>
-      <div class="event-list">
-        ${list.map(entry => `<a class="event-row" href="/event/${entry.slug}" data-link>
-          <span class="event-name">${esc(entry.name)}</span>
-          <span class="event-meta">${entry.items.length} issues &middot; ${entry.items[0].y}&ndash;${entry.items[entry.items.length - 1].y}</span>
-        </a>`).join("")}
-      </div>
-    `;
-  });
-}
-function eventIssueRow(it) {
-  return `<a class="event-issue" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link>
-    <span class="ei-series">${esc(it.series)} <b>#${esc(it.i)}</b></span>
-    <span class="ei-date">${esc(it.d)}</span>
-  </a>`;
-}
-function renderEvent(slug, token) {
-  modalReturnPath = "/events";
-  skeletonSimplePage("Event", "Loading event", "Collecting the event's issues.", 7);
-  return loadAllIssues().then(items => {
-    if (token !== routeToken) return;
-    pageArea.removeAttribute("aria-busy");
-    const entry = eventIndex(items).bySlug.get(slug);
-    if (!entry) { renderNotFound(); return; }
-    const first = entry.items[0], last = entry.items[entry.items.length - 1];
-    const seriesCount = new Set(entry.items.map(it => it.series)).size;
-    setSEO({
-      title: `${entry.name} event guide — The Long Box`,
-      description: `${entry.items.length} issues tagged ${entry.name}, ${first.d} to ${last.d}.`,
-      path: "/event/" + entry.slug,
-    });
-    pageArea.innerHTML = `
-      <header class="page-head">
-        <p class="page-kicker">Event guide</p>
-        <h1 class="page-title">${esc(entry.name)}</h1>
-        <p class="page-lede">${entry.items.length.toLocaleString("en-US")} tagged issues across ${seriesCount} series, ${first.d} to ${last.d}.</p>
-        <div class="creator-actions">
-          <a class="ghost-btn" href="/all?event=${encodeURIComponent(entry.name)}" data-link>Open in full reading order</a>
-          <button class="ghost-btn" id="addEventList" type="button">Add all to a list</button>
-        </div>
-      </header>
-      ${entry.main.length ? `<section class="event-section"><h2 class="section-title">Main event series &middot; ${entry.main.length}</h2><div class="event-issues">${entry.main.map(eventIssueRow).join("")}</div></section>` : ""}
-      ${entry.tie.length ? `<section class="event-section"><h2 class="section-title">${entry.main.length ? "Tie-ins" : "Tagged issues"} &middot; ${entry.tie.length}</h2><div class="event-issues">${entry.tie.map(eventIssueRow).join("")}</div></section>` : ""}
-    `;
-    const addBtn = document.getElementById("addEventList");
-    if (addBtn) addBtn.addEventListener("click", () => addToListDialog(entry.items.map(it => ({ series: it.series, i: it.i }))));
-  });
-}
-
-// ---------- Reading paths ----------
+// ---------- Views: reading paths ----------
 function renderPaths(token) {
   modalReturnPath = "/paths";
-  setSEO({
-    title: "Reading paths — The Long Box",
-    description: "Five short guided reading paths through the archive, built only from real issues, and each adds to a shareable list.",
+  applyBaseSEO({
+    title: "Reading Paths — Guided Marvel Reading Orders | The Long Box",
+    description: "Five short guided reading paths through the Marvel archive, from the 1961 starter path to the biggest events. Add a whole path to a shareable list.",
     path: "/paths",
+    crumbs: [{ name: "Reading paths", path: "/paths" }],
+    schema: { "@type": "CollectionPage", name: "Reading Paths", numberOfItems: 5 },
   });
   skeletonSimplePage("Reading paths", "Guided paths", "Finding the issues for each path.", 6);
   return loadAllIssues().then(items => {
@@ -2720,7 +2261,7 @@ function renderPaths(token) {
           <div class="path-head">
             <h2>${esc(path.title)}</h2>
             <p>${esc(path.blurb)}</p>
-            <button class="ghost-btn path-add" type="button" data-path="${esc(path.title)}">Add path to a list</button>
+            <button class="btn btn-ghost path-add" type="button" data-path="${esc(path.title)}">Add path to a list</button>
           </div>
           <ol class="path-steps">
             ${steps.map(s => `<li><a href="/all/${slugify(s.item.series)}/${encodeURIComponent(s.item.i)}" data-link>
@@ -2741,41 +2282,877 @@ function renderPaths(token) {
   });
 }
 
-// ---------- Router ----------
+// ---------- Views: stats ----------
+function renderStats(token) {
+  modalReturnPath = "/stats";
+  applyBaseSEO({
+    title: "Archive Statistics — The Long Box",
+    description: `Issue counts, cover-date span, issues per decade and year, top writers and top series in The Long Box archive of ${num(MANIFEST.issueCount)} Marvel issues.`,
+    path: "/stats",
+    crumbs: [{ name: "Archive statistics", path: "/stats" }],
+    schema: { "@type": "WebPage", name: "Archive Statistics — The Long Box" },
+  });
+  skeletonSimplePage("Statistics", "Where you are", "Counting every issue and filing the numbers.", 8);
+  return loadAllIssues().then(items => {
+    if (token !== routeToken) return;
+    pageArea.removeAttribute("aria-busy");
+    const readCount = readCountFor(items);
+    const lastRead = lastReadIssue();
+
+    const decades = [];
+    for (let d = 1960; d <= 2020; d += 10) {
+      const count = items.filter(it => it.y >= d && it.y <= d + 9).length;
+      if (count) decades.push({ label: d + "s", count });
+    }
+    const yearCounts = new Map();
+    items.forEach(it => yearCounts.set(it.y, (yearCounts.get(it.y) || 0) + 1));
+    const years = [...yearCounts.entries()].sort((a, b) => a[0] - b[0]);
+
+    const writerCounts = new Map();
+    items.forEach(it => {
+      const enr = enrichmentFor(it);
+      if (!enr || !enr.w) return;
+      splitWriters(enr.w).forEach(name => {
+        if (name) writerCounts.set(name, (writerCounts.get(name) || 0) + 1);
+      });
+    });
+    const topWriters = [...writerCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20);
+    const topSeries = MANIFEST.series.slice().sort((a, b) => b.count - a.count).slice(0, 20);
+
+    const maxDecade = Math.max.apply(null, decades.map(d => d.count).concat([1]));
+    const maxYear = years.reduce((m, y) => Math.max(m, y[1]), 0);
+    const readPct = items.length ? (readCount / items.length) * 100 : 0;
+
+    const barRow = (label, count, max) => `
+      <div class="bar-row">
+        <span>${esc(label)}</span>
+        <span class="bar-track" aria-hidden="true"><i style="width:${Math.max(1, Math.round((count / max) * 100))}%"></i></span>
+        <span class="bar-value">${num(count)}</span>
+      </div>`;
+
+    pageArea.innerHTML = `
+      <header class="page-head">
+        <p class="page-kicker">Statistics</p>
+        <h1 class="page-title">Where you are</h1>
+        <p class="page-lede">Every number below comes from the archive files themselves, counted when this page loads. No estimates.</p>
+      </header>
+      <dl class="stat-grid">
+        <div class="stat-cell"><dt>Issues</dt><dd>${num(items.length)}</dd><dd class="stat-sub">in reading order</dd></div>
+        <div class="stat-cell"><dt>Series</dt><dd>${num(MANIFEST.series.length)}</dd><dd class="stat-sub">titles in the archive</dd></div>
+        <div class="stat-cell"><dt>Cover dates</dt><dd>${esc(MANIFEST.firstDate || "1961")} &ndash; ${esc(MANIFEST.lastDate || "2026")}</dd><dd class="stat-sub">first to last issue</dd></div>
+        <div class="stat-cell"><dt>Writers</dt><dd>${num(writerCounts.size)}</dd><dd class="stat-sub">distinct credited names</dd></div>
+      </dl>
+
+      <section class="bar-section">
+        <h2 class="section-title">Issues per decade</h2>
+        <div class="bar-list">${decades.map(d => barRow(d.label, d.count, maxDecade)).join("")}</div>
+      </section>
+
+      <section class="bar-section">
+        <h2 class="section-title">Issues per year</h2>
+        <div class="bar-grid">${years.map(([y, c]) => barRow(String(y), c, maxYear)).join("")}</div>
+      </section>
+
+      <div class="split">
+        <section>
+          <h2 class="section-title">Top 20 writers</h2>
+          <div class="rank-list">${topWriters.map(([name, count], i) => `
+            <div class="rank-row"><span class="rank-num">${String(i + 1).padStart(2, "0")}</span><span class="rank-name">${esc(name)}</span><span class="rank-value">${num(count)}</span></div>`).join("")}</div>
+        </section>
+        <section>
+          <h2 class="section-title">Top 20 series</h2>
+          <div class="rank-list">${topSeries.map((s, i) => `
+            <div class="rank-row"><span class="rank-num">${String(i + 1).padStart(2, "0")}</span><span class="rank-name"><a href="/series/${s.slug}" data-link>${esc(s.name)}</a></span><span class="rank-value">${num(s.count)}</span></div>`).join("")}</div>
+        </section>
+      </div>
+
+      <section class="bar-section">
+        <h2 class="section-title">Your reading</h2>
+        <div class="read-summary">
+          <p>Read marks are stored in this browser only. They are not sent anywhere.</p>
+          <div class="read-figure">${num(readCount)} / ${num(items.length)}</div>
+          <div class="read-track" aria-hidden="true"><i style="width:${readPct.toFixed(1)}%"></i></div>
+          <p>${readCount ? readPct.toFixed(1) + "% of the archive marked read." : "No issues marked read yet. Use the check box on any issue row."}</p>
+          <p class="last-read">${lastRead
+            ? `Last read: <a class="text-link" href="/all/${slugify(lastRead.series)}/${encodeURIComponent(lastRead.i)}" data-link>${esc(lastRead.series)} #${esc(lastRead.i)}</a>`
+            : "Last read: none yet."}</p>
+        </div>
+      </section>
+    `;
+  });
+}
+
+// ---------- Views: timeline ----------
+function renderTimeline(token) {
+  modalReturnPath = "/timeline";
+  applyBaseSEO({
+    title: "Timeline by Year — Marvel Comics 1961 to 2026 | The Long Box",
+    description: "Every cover year of the Marvel Earth-616 archive with its issue count and biggest series. Pick a year to open it in the full reading order.",
+    path: "/timeline",
+    crumbs: [{ name: "Timeline by year", path: "/timeline" }],
+    schema: { "@type": "CollectionPage", name: "Timeline by Year" },
+  });
+  skeletonSimplePage("Timeline", "Year by year", "Loading the archive to count each year.", 8);
+  return loadAllIssues().then(items => {
+    if (token !== routeToken) return;
+    pageArea.removeAttribute("aria-busy");
+    const yearMap = new Map();
+    items.forEach(it => {
+      if (!yearMap.has(it.y)) yearMap.set(it.y, { count: 0, series: new Map() });
+      const entry = yearMap.get(it.y);
+      entry.count++;
+      entry.series.set(it.series, (entry.series.get(it.series) || 0) + 1);
+    });
+    const years = [...yearMap.entries()].sort((a, b) => a[0] - b[0]);
+    const max = years.reduce((m, [, entry]) => Math.max(m, entry.count), 0);
+    pageArea.innerHTML = `
+      <header class="page-head">
+        <p class="page-kicker">Cover-date timeline</p>
+        <h1 class="page-title">Year by year</h1>
+        <p class="page-lede">${years.length} cover years, ${num(items.length)} issues. Each block names the series with the most issues that year; open a year to filter the reading order.</p>
+      </header>
+      <div class="timeline-years">
+        ${years.map(([year, entry]) => {
+          const top = [...entry.series.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+          const pct = Math.max(3, Math.round((entry.count / max) * 100));
+          return `<a class="year-block" href="/all?year=${year}" data-link>
+            <span class="yb-year">${year}</span>
+            <span class="yb-count">${num(entry.count)} issues</span>
+            <span class="yb-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>
+            <span class="yb-top">${esc(top[0])}</span>
+          </a>`;
+        }).join("")}
+      </div>
+    `;
+  });
+}
+
+// ---------- Creator index ----------
+let CREATOR_INDEX = null;
+let CREATOR_INDEX_FOR = null;
+function creatorIndex(items) {
+  if (CREATOR_INDEX && CREATOR_INDEX_FOR === items) return CREATOR_INDEX;
+  const byName = new Map();
+  items.forEach(it => {
+    const enr = enrichmentFor(it);
+    splitWriters(enr && enr.w).forEach(name => {
+      if (!byName.has(name)) byName.set(name, []);
+      const list = byName.get(name);
+      const last = list[list.length - 1];
+      if (!last || last.series !== it.series || String(last.i) !== String(it.i)) list.push(it);
+    });
+  });
+  const names = [...byName.keys()].sort();
+  const used = new Set();
+  const list = names.map(name => {
+    let slug = creatorSlug(name);
+    if (used.has(slug)) {
+      let n = 2;
+      while (used.has(slug + "-" + n)) n++;
+      slug = slug + "-" + n;
+    }
+    used.add(slug);
+    return { name, slug, items: byName.get(name) };
+  });
+  CREATOR_INDEX = { list, bySlug: new Map(list.map(entry => [entry.slug, entry])) };
+  CREATOR_INDEX_FOR = items;
+  return CREATOR_INDEX;
+}
+
+// ---------- Views: creators directory ----------
+function renderCreators(token) {
+  modalReturnPath = "/creators";
+  applyBaseSEO({
+    title: "Comic Writers — Every Credited Writer | The Long Box",
+    description: `All ${num(LB_META ? LB_META.writerCount : 0)} writers credited in The Long Box archive, with issue counts and a page for each writer.`,
+    path: "/creators",
+    crumbs: [{ name: "Writers", path: "/creators" }],
+    schema: { "@type": "CollectionPage", name: "Comic Writers — Every Credited Writer" },
+  });
+  skeletonSimplePage("Creators", "Every credited writer", "Reading the writer field from every issue.", 8);
+  return loadAllIssues().then(items => {
+    if (token !== routeToken) return;
+    pageArea.removeAttribute("aria-busy");
+    const { list } = creatorIndex(items);
+    // Keep descriptions identical to tools/build-routes.mjs.
+    applyBaseSEO({
+      title: "Comic Writers — Every Credited Writer | The Long Box",
+      description: `All ${num(list.length)} writers credited in The Long Box archive, with issue counts and a page for each writer.`,
+      path: "/creators",
+      crumbs: [{ name: "Writers", path: "/creators" }],
+      schema: { "@type": "CollectionPage", name: "Comic Writers — Every Credited Writer", numberOfItems: list.length },
+    });
+    const sorted = list.slice().sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name));
+    const params = new URLSearchParams(window.location.search);
+    const state = { q: params.get("q") || "", page: Math.max(1, parseInt(params.get("page"), 10) || 1) };
+
+    pageArea.innerHTML = `
+      <header class="page-head">
+        <p class="page-kicker">Creators &middot; writers</p>
+        <h1 class="page-title">Every credited writer</h1>
+        <p class="page-lede">${num(list.length)} writers, split from the writer field on ${num(items.length)} issues. Co-writer credits are counted for each name.</p>
+      </header>
+      <div class="directory-bar">
+        <label class="field" for="creatorFilter"><span class="field-label">Filter writers</span>
+          <input id="creatorFilter" class="field-input" type="search" placeholder="Find a writer" autocomplete="off" aria-controls="creatorResults" value="${esc(state.q)}">
+        </label>
+        <span class="directory-count" id="creatorFilterCount" role="status" aria-live="polite"></span>
+      </div>
+      <h2 class="visually-hidden">Writers</h2>
+      <div class="creator-list" id="creatorResults"></div>
+      <div class="pager-host" id="creatorPager"></div>`;
+
+    const filter = document.getElementById("creatorFilter");
+    const resultsEl = document.getElementById("creatorResults");
+    const countEl = document.getElementById("creatorFilterCount");
+    const pagerEl = document.getElementById("creatorPager");
+    let filtered = [];
+
+    function syncURL() {
+      replaceURLParams({ q: state.q, page: state.page > 1 ? state.page : "" });
+    }
+    function draw() {
+      const total = filtered.length;
+      const pages = Math.max(1, Math.ceil(total / CREATOR_PER_PAGE));
+      if (state.page > pages) state.page = pages;
+      if (state.page < 1) state.page = 1;
+      syncURL();
+      countEl.textContent = `${num(total)} writer${total === 1 ? "" : "s"}`;
+      const start = (state.page - 1) * CREATOR_PER_PAGE;
+      const slice = filtered.slice(start, start + CREATOR_PER_PAGE);
+      if (!total) {
+        resultsEl.innerHTML = `<p class="empty-msg">No writer name matches &ldquo;${esc(state.q)}&rdquo;.</p>`;
+      } else {
+        resultsEl.innerHTML = slice.map(entry => {
+          const rank = sorted.indexOf(entry) + 1;
+          return `<a class="creator-row" href="/creator/${entry.slug}" data-link>
+            <span class="creator-rank">${String(rank).padStart(3, "0")}</span>
+            <span class="creator-name">${esc(entry.name)}</span>
+            <span class="creator-meta">${num(entry.items.length)} issue${entry.items.length === 1 ? "" : "s"}</span>
+          </a>`;
+        }).join("");
+      }
+      renderPager(pagerEl, state.page, pages, (n) => {
+        state.page = n;
+        draw();
+        const top = resultsEl.getBoundingClientRect().top + window.scrollY - 84;
+        window.scrollTo({ top: Math.max(0, top), behavior: prefersReducedMotion() ? "auto" : "smooth" });
+        countEl.focus({ preventScroll: true });
+      }, "Writer pages");
+    }
+    function computeFiltered() {
+      const q = state.q.trim().toLowerCase();
+      return q ? sorted.filter(entry => entry.name.toLowerCase().includes(q)) : sorted;
+    }
+    let timer;
+    filter.addEventListener("input", () => {
+      clearTimeout(timer);
+      const val = filter.value;
+      timer = setTimeout(() => {
+        state.q = val;
+        state.page = 1;
+        filtered = computeFiltered();
+        draw();
+      }, 140);
+    });
+    filtered = computeFiltered();
+    draw();
+  });
+}
+
+// ---------- Views: one creator ----------
+function renderCreator(slug, token) {
+  modalReturnPath = "/creators";
+  skeletonSimplePage("Creator", "Loading writer", "Collecting this writer's issues.", 7);
+  return loadAllIssues().then(items => {
+    if (token !== routeToken) return;
+    pageArea.removeAttribute("aria-busy");
+    const entry = creatorIndex(items).bySlug.get(slug);
+    if (!entry) { renderNotFound(); return; }
+    const issues = entry.items;
+    const groups = new Map();
+    issues.forEach(it => {
+      if (!groups.has(it.series)) groups.set(it.series, []);
+      groups.get(it.series).push(it);
+    });
+    const groupList = [...groups.entries()];
+    const count = issues.length;
+    const filterHref = "/all?writer=" + encodeURIComponent(entry.name);
+    applyBaseSEO({
+      title: `${entry.name} — Comics Credited to ${entry.name} | The Long Box`,
+      description: `${entry.name} is credited on ${count} issue${count === 1 ? "" : "s"} in The Long Box Marvel Earth-616 reading order. See every issue, grouped by series.`,
+      path: "/creator/" + entry.slug,
+      crumbs: [{ name: "Writers", path: "/creators" }, { name: entry.name, path: "/creator/" + entry.slug }],
+      schema: { "@type": "CollectionPage", name: `${entry.name} — Credited Issues`, numberOfItems: count },
+    });
+
+    pageArea.innerHTML = `
+      <header class="page-head">
+        <p class="page-kicker">Creator &middot; writer</p>
+        <h1 class="page-title">${esc(entry.name)}</h1>
+        <p class="page-lede">${num(count)} issue${count === 1 ? "" : "s"} across ${groupList.length} series, ${issues[0].y}&ndash;${issues[issues.length - 1].y}.</p>
+        <div class="creator-actions">
+          <a class="btn btn-ghost" href="${filterHref}" data-link>Open in full reading order</a>
+          <button class="btn btn-ghost" id="addCreatorList" type="button">Add all to a list</button>
+        </div>
+      </header>
+      <h2 class="visually-hidden">Issues by series</h2>
+      <div class="creator-groups" id="creatorGroups"></div>
+      <div class="pager-host" id="creatorPager"></div>`;
+
+    const groupsEl = document.getElementById("creatorGroups");
+    const pagerEl = document.getElementById("creatorPager");
+    const totalPages = Math.max(1, Math.ceil(groupList.length / CREATOR_GROUPS_PER_PAGE));
+    let page = Math.min(totalPages, Math.max(1, parseInt(new URLSearchParams(window.location.search).get("page"), 10) || 1));
+
+    function drawGroups() {
+      replaceURLParams({ page: page > 1 ? page : "" });
+      const start = (page - 1) * CREATOR_GROUPS_PER_PAGE;
+      const slice = groupList.slice(start, start + CREATOR_GROUPS_PER_PAGE);
+      groupsEl.innerHTML = slice.map(([series, seriesIssues]) => {
+        const shown = seriesIssues.slice(0, CREATOR_GROUP_ISSUE_CAP);
+        const more = seriesIssues.length > shown.length
+          ? `<a class="creator-more" href="/all?writer=${encodeURIComponent(entry.name)}&amp;series=${encodeURIComponent(series)}" data-link>See all ${num(seriesIssues.length)} issues in the reading order &rarr;</a>`
+          : "";
+        return `<section class="creator-group">
+          <h3 class="creator-group-head">
+            <a href="/series/${slugify(series)}" data-link>${esc(series)}</a>
+            <span>${num(seriesIssues.length)} issue${seriesIssues.length === 1 ? "" : "s"} &middot; ${seriesIssues[0].y}&ndash;${seriesIssues[seriesIssues.length - 1].y}</span>
+          </h3>
+          <div class="creator-issues">
+            ${shown.map(it => `<a class="creator-issue" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link>
+              <span class="ci-num">#${esc(it.i)}</span>
+              <span class="ci-date">${esc(it.d)}</span>
+            </a>`).join("")}
+          </div>
+          ${more}
+        </section>`;
+      }).join("");
+      renderPager(pagerEl, page, totalPages, (n) => {
+        page = n;
+        drawGroups();
+        const top = groupsEl.getBoundingClientRect().top + window.scrollY - 84;
+        window.scrollTo({ top: Math.max(0, top), behavior: prefersReducedMotion() ? "auto" : "smooth" });
+        const pageAreaEl = document.getElementById("pageArea");
+        if (pageAreaEl) pageAreaEl.focus({ preventScroll: true });
+      }, "Series groups");
+    }
+    drawGroups();
+    const addBtn = document.getElementById("addCreatorList");
+    if (addBtn) addBtn.addEventListener("click", () => addToListDialog(issues.map(it => ({ series: it.series, i: it.i }))));
+  });
+}
+
+// ---------- Event index ----------
+let EVENT_INDEX = null;
+let EVENT_INDEX_FOR = null;
+function eventIndex(items) {
+  if (EVENT_INDEX && EVENT_INDEX_FOR === items) return EVENT_INDEX;
+  const map = new Map();
+  items.forEach(it => {
+    tagList(it.tags).forEach(tag => {
+      const m = tag.match(/^(Tie In|Crossover)\s*:\s*(.+)$/i);
+      if (!m) return;
+      const name = normaliseEventName(m[2]);
+      if (!name) return;
+      if (!map.has(name)) map.set(name, { name, items: [], main: [], tie: [] });
+      const entry = map.get(name);
+      if (!entry.items.some(x => x.series === it.series && String(x.i) === String(it.i))) entry.items.push(it);
+      const bucket = /^Crossover/i.test(m[1]) ? entry.main : entry.tie;
+      if (!bucket.some(x => x.series === it.series && String(x.i) === String(it.i))) bucket.push(it);
+    });
+  });
+  const list = [...map.values()];
+  list.forEach(entry => {
+    entry.items.sort(byCoverDate);
+    entry.main.sort(byCoverDate);
+    entry.tie.sort(byCoverDate);
+    const mainKeys = new Set(entry.main.map(it => it.series + "#" + it.i));
+    entry.tie = entry.tie.filter(it => !mainKeys.has(it.series + "#" + it.i));
+  });
+  const names = list.map(e => e.name).sort();
+  const used = new Set();
+  const bySlug = new Map();
+  names.forEach(name => {
+    let slug = eventSlug(name);
+    if (used.has(slug)) {
+      let n = 2;
+      while (used.has(slug + "-" + n)) n++;
+      slug = slug + "-" + n;
+    }
+    used.add(slug);
+    const entry = list.find(e => e.name === name);
+    entry.slug = slug;
+    bySlug.set(slug, entry);
+  });
+  list.sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name));
+  EVENT_INDEX = { list, bySlug };
+  EVENT_INDEX_FOR = items;
+  return EVENT_INDEX;
+}
+
+// ---------- Views: events directory ----------
+function renderEvents(token) {
+  modalReturnPath = "/events";
+  applyBaseSEO({
+    title: "Event Guides — Marvel Crossover Reading Orders | The Long Box",
+    description: `Reading guides for ${LB_META ? LB_META.eventCount : 0} Marvel crossover events, built from the issue tags: main event series and tie-ins in cover-date order.`,
+    path: "/events",
+    crumbs: [{ name: "Event guides", path: "/events" }],
+    schema: { "@type": "CollectionPage", name: "Event Guides — Marvel Crossover Reading Orders" },
+  });
+  skeletonSimplePage("Events", "Event guides", "Building the event list from real issue tags.", 8);
+  return loadAllIssues().then(items => {
+    if (token !== routeToken) return;
+    pageArea.removeAttribute("aria-busy");
+    const { list } = eventIndex(items);
+    applyBaseSEO({
+      title: "Event Guides — Marvel Crossover Reading Orders | The Long Box",
+      description: `Reading guides for ${list.length} Marvel crossover events, built from the issue tags: main event series and tie-ins in cover-date order.`,
+      path: "/events",
+      crumbs: [{ name: "Event guides", path: "/events" }],
+      schema: { "@type": "CollectionPage", name: "Event Guides — Marvel Crossover Reading Orders", numberOfItems: list.length },
+    });
+    pageArea.innerHTML = `
+      <header class="page-head">
+        <p class="page-kicker">Events &middot; ${num(list.length)} names</p>
+        <h1 class="page-title">Event guides</h1>
+        <p class="page-lede">Every event name that exists in the issue tags, with its issue count and year span. Open one to see the main series and the tie-ins.</p>
+      </header>
+      <h2 class="visually-hidden">Events</h2>
+      <div class="event-list">
+        ${list.map(entry => `<a class="event-row" href="/event/${entry.slug}" data-link>
+          <span class="event-name">${esc(entry.name)}</span>
+          <span class="event-meta">${num(entry.items.length)} issues &middot; ${entry.items[0].y}&ndash;${entry.items[entry.items.length - 1].y}</span>
+        </a>`).join("")}
+      </div>
+    `;
+  });
+}
+
+// ---------- Views: one event ----------
+function eventIssueRow(it) {
+  return `<a class="event-issue" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link>
+    <span class="ei-series">${esc(it.series)} <b>#${esc(it.i)}</b></span>
+    <span class="ei-date">${esc(it.d)}</span>
+  </a>`;
+}
+function renderEvent(slug, token) {
+  modalReturnPath = "/events";
+  skeletonSimplePage("Event", "Loading event", "Collecting the event's issues.", 7);
+  return loadAllIssues().then(items => {
+    if (token !== routeToken) return;
+    pageArea.removeAttribute("aria-busy");
+    const entry = eventIndex(items).bySlug.get(slug);
+    if (!entry) { renderNotFound(); return; }
+    const count = entry.items.length;
+    const first = entry.items[0], last = entry.items[count - 1];
+    const seriesCount = new Set(entry.items.map(it => it.series)).size;
+    applyBaseSEO({
+      title: `${entry.name} Reading Order — Event Guide | The Long Box`,
+      description: `${entry.name} reading order: ${count} issue${count === 1 ? "" : "s"} across ${seriesCount} series, ${first.y}\u2013${last.y}. Main event series and tie-ins in cover-date order.`,
+      path: "/event/" + entry.slug,
+      crumbs: [{ name: "Event guides", path: "/events" }, { name: entry.name, path: "/event/" + entry.slug }],
+      schema: { "@type": "CollectionPage", name: `${entry.name} — Event Guide`, numberOfItems: count },
+    });
+    pageArea.innerHTML = `
+      <header class="page-head">
+        <p class="page-kicker">Event guide</p>
+        <h1 class="page-title">${esc(entry.name)}</h1>
+        <p class="page-lede">${num(count)} tagged issue${count === 1 ? "" : "s"} across ${seriesCount} series, ${esc(first.d)} to ${esc(last.d)}.</p>
+        <div class="creator-actions">
+          <a class="btn btn-ghost" href="/all?event=${encodeURIComponent(entry.name)}" data-link>Open in full reading order</a>
+          <button class="btn btn-ghost" id="addEventList" type="button">Add all to a list</button>
+        </div>
+      </header>
+      ${entry.main.length ? `<section class="event-section"><h2 class="section-title">Main event series &middot; ${num(entry.main.length)}</h2><div class="event-issues" id="eventMain"></div></section>` : ""}
+      ${entry.tie.length ? `<section class="event-section"><h2 class="section-title" id="eventTieHead">${entry.main.length ? "Tie-ins" : "Tagged issues"} &middot; ${num(entry.tie.length)}</h2><div class="event-issues" id="eventTies"></div></section>` : ""}
+    `;
+    const mainEl = document.getElementById("eventMain");
+    if (mainEl) mainEl.innerHTML = entry.main.map(eventIssueRow).join("");
+    const tiesEl = document.getElementById("eventTies");
+    if (tiesEl) {
+      let shown = Math.min(EVENT_TIE_BATCH, entry.tie.length);
+      const drawTies = () => {
+        const rows = entry.tie.slice(0, shown).map(eventIssueRow).join("");
+        const remaining = entry.tie.length - shown;
+        tiesEl.innerHTML = rows + (remaining > 0
+          ? `<p class="event-more"><button class="btn btn-ghost" id="eventTieMore" type="button">Load ${Math.min(EVENT_TIE_BATCH, remaining)} more &mdash; ${num(remaining)} remaining</button></p>`
+          : "");
+      };
+      tiesEl.addEventListener("click", (e) => {
+        const btn = e.target.closest("#eventTieMore");
+        if (!btn) return;
+        shown = Math.min(entry.tie.length, shown + EVENT_TIE_BATCH);
+        drawTies();
+        const next = document.getElementById("eventTieMore");
+        if (next) next.focus();
+        else { const head = document.getElementById("eventTieHead"); if (head) { head.setAttribute("tabindex", "-1"); head.focus({ preventScroll: true }); } }
+      });
+      drawTies();
+    }
+    const addBtn = document.getElementById("addEventList");
+    if (addBtn) addBtn.addEventListener("click", () => addToListDialog(entry.items.map(it => ({ series: it.series, i: it.i }))));
+  });
+}
+
+// ---------- Views: my lists ----------
+function renderLists() {
+  modalReturnPath = "/lists";
+  applyBaseSEO({
+    title: "My lists — The Long Box",
+    description: "Build a named reading list from any issues in The Long Box, share it as a link, and open it on another device.",
+    path: "/lists",
+    noindex: true,
+  });
+  pageArea.removeAttribute("aria-busy");
+  const lists = getLists();
+  pageArea.innerHTML = `
+    <header class="page-head">
+      <p class="page-kicker">Reading lists</p>
+      <h1 class="page-title">My lists</h1>
+      <p class="page-lede">Lists live in this browser. A share link carries the whole list, so another device can rebuild it without an account.</p>
+    </header>
+    <form class="list-create" id="listCreateForm">
+      <label class="visually-hidden" for="listCreateName">New list name</label>
+      <input id="listCreateName" class="field-input" type="text" maxlength="80" autocomplete="off" placeholder="New list name" required>
+      <button class="btn btn-primary" type="submit">Create list</button>
+    </form>
+    <div class="lists-index">
+      ${lists.length ? lists.map(list => `
+        <div class="list-row">
+          <a class="list-row-name" href="/list/${encodeURIComponent(list.id)}" data-link>${esc(list.name)}</a>
+          <span class="list-row-meta">${list.items.length} issue${list.items.length === 1 ? "" : "s"}</span>
+        </div>`).join("") : `<p class="empty-msg">No lists yet. Create one, then add issues from any row, the issue dialog, or a series page.</p>`}
+    </div>
+  `;
+  document.getElementById("listCreateForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = document.getElementById("listCreateName");
+    const name = input.value.trim();
+    if (!name) return;
+    createList(name);
+    renderLists();
+    showToast(`Created \u201c${name}\u201d.`);
+  });
+}
+
+// ---------- Views: one list (local or rebuilt from a share link) ----------
+function renderList(id) {
+  modalReturnPath = "/lists";
+  applyBaseSEO({
+    title: "Reading list — The Long Box",
+    description: "A shared reading list from The Long Box, rebuilt from the link itself.",
+    path: "/list/" + encodeURIComponent(id),
+    noindex: true,
+  });
+  pageArea.removeAttribute("aria-busy");
+  let list = listById(id);
+  let rebuilt = false;
+  const hash = window.location.hash || "";
+  if (hash.indexOf("#l=") === 0) {
+    const payload = decodeListPayload(hash.slice(3));
+    if (!list && payload) {
+      const store = listsStore();
+      list = { id, name: payload.name, createdAt: Date.now(), items: payload.items };
+      store.lists.unshift(list);
+      saveListsStore(store);
+      rebuilt = true;
+    }
+  }
+  if (!list) {
+    pageArea.innerHTML = `
+      <header class="page-head">
+        <p class="page-kicker">Reading list</p>
+        <h1 class="page-title">List not found</h1>
+        <p class="page-lede">This list is not in this browser. Open the full share link (it carries the list after the #), or <a class="text-link" href="/lists" data-link>go to My lists</a>.</p>
+      </header>`;
+    return;
+  }
+  const shareHref = shareUrlForList(list);
+  pageArea.innerHTML = `
+    <header class="page-head">
+      <p class="page-kicker">Reading list</p>
+      <h1 class="page-title">${esc(list.name)}</h1>
+      <p class="page-lede">${list.items.length} issue${list.items.length === 1 ? "" : "s"}. Stored in this browser; the share link rebuilds it elsewhere.</p>
+      ${rebuilt ? `<p class="list-rebuilt">Rebuilt from the shared link and saved to this browser.</p>` : ""}
+    </header>
+    <div class="share-box">
+      <label class="visually-hidden" for="shareInput">Share link</label>
+      <input id="shareInput" class="field-input" type="text" readonly value="${esc(shareHref)}">
+      <button class="btn btn-primary" id="copyShareBtn" type="button">Copy link</button>
+      <span class="share-status" id="shareStatus" role="status"></span>
+    </div>
+    <h2 class="visually-hidden">Issues in this list</h2>
+    <div class="list-items">
+      ${list.items.length ? list.items.map((it, idx) => `
+        <div class="list-item">
+          <a class="list-item-link" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link>
+            <span class="list-item-name">${esc(it.series)} <b>#${esc(it.i)}</b></span>
+            <span class="list-item-meta">Open issue</span>
+          </a>
+          <button class="list-remove" type="button" data-idx="${idx}" aria-label="Remove ${esc(it.series)} #${esc(it.i)} from the list">Remove</button>
+        </div>`).join("") : `<p class="empty-msg">This list is empty. Add issues from any issue row, the issue dialog, or a series page.</p>`}
+    </div>
+  `;
+  document.getElementById("copyShareBtn").addEventListener("click", async () => {
+    const status = document.getElementById("shareStatus");
+    const input = document.getElementById("shareInput");
+    try {
+      await navigator.clipboard.writeText(shareHref);
+      status.textContent = "Link copied.";
+    } catch (e) {
+      input.select();
+      let copied = false;
+      try { copied = document.execCommand("copy"); } catch (err) { copied = false; }
+      status.textContent = copied ? "Link copied." : "Select the link and copy it.";
+    }
+  });
+  pageArea.querySelectorAll(".list-remove").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const item = list.items[Number(btn.getAttribute("data-idx"))];
+      if (!item) return;
+      removeListItem(list.id, item.series, item.i);
+      if (hash.indexOf("#l=") === 0) {
+        const updated = listById(id);
+        if (updated) history.replaceState(null, "", "/list/" + encodeURIComponent(id) + "#l=" + encodeListPayload(updated));
+      }
+      renderList(id);
+      showToast("Issue removed.");
+    });
+  });
+}
+
+// ---------- URL-driven router ----------
+// / , /browse , /all , /all/<slug>/<issue> , /about , /start , /stats ,
+// /timeline , /lists , /list/<id> , /creators , /creator/<slug> , /events ,
+// /event/<slug> , /paths , /series/<slug> , /series/<slug>/<issue>
+function parseRoute() {
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  const params = new URLSearchParams(window.location.search);
+  let segs = path.split("/").filter(Boolean);
+  if (segs.length && /^index\.html?$/i.test(segs[segs.length - 1])) segs = segs.slice(0, -1);
+  if (segs.length === 0) return { name: "explore", params };
+  const head = segs[0];
+  if (head === "explore") return { name: "explore", params };
+  if (head === "browse") return { name: "browse", params };
+  if (head === "all") {
+    if (segs.length >= 3) {
+      const seriesName = unslug(segs[1]);
+      if (seriesName) return { name: "all", params, deep: { series: seriesName, issue: decodeURIComponent(segs[2]) } };
+    }
+    return { name: "all", params };
+  }
+  if (head === "about") return { name: "about", params };
+  if (head === "start") return { name: "start", params };
+  if (head === "stats") return { name: "stats", params };
+  if (head === "timeline") return { name: "timeline", params };
+  if (head === "lists") return { name: "lists", params };
+  if (head === "list" && segs[1]) return { name: "list", listId: decodeURIComponent(segs[1]), params };
+  if (head === "creators") return { name: "creators", params };
+  if (head === "creator" && segs[1]) return { name: "creator", creatorSlug: decodeURIComponent(segs[1]), params };
+  if (head === "events") return { name: "events", params };
+  if (head === "event" && segs[1]) return { name: "event", eventSlug: decodeURIComponent(segs[1]), params };
+  if (head === "paths") return { name: "paths", params };
+  if (head === "series" && segs[1]) {
+    const seriesName = unslug(segs[1]);
+    if (!seriesName) return { name: "notfound", params };
+    const modalIssue = segs[2] ? decodeURIComponent(segs[2]) : null;
+    return { name: "series", seriesName, modalIssue, params };
+  }
+  return { name: "notfound", params };
+}
+
+function buildPath(name, opts) {
+  opts = opts || {};
+  if (name === "explore") return "/";
+  if (name === "browse") return "/browse";
+  if (name === "all") return "/all";
+  if (name === "about") return "/about";
+  if (name === "start") return "/start";
+  if (name === "stats") return "/stats";
+  if (name === "timeline") return "/timeline";
+  if (name === "lists") return "/lists";
+  if (name === "list") return "/list/" + encodeURIComponent(opts.listId || "");
+  if (name === "creators") return "/creators";
+  if (name === "creator") return "/creator/" + encodeURIComponent(opts.creatorSlug || "");
+  if (name === "events") return "/events";
+  if (name === "event") return "/event/" + encodeURIComponent(opts.eventSlug || "");
+  if (name === "paths") return "/paths";
+  if (name === "series") {
+    let p = "/series/" + slugify(opts.seriesName);
+    if (opts.issue != null) p += "/" + encodeURIComponent(opts.issue);
+    return p;
+  }
+  return "/";
+}
+function navigate(path) {
+  history.pushState(null, "", path);
+  route();
+}
+
+function updateNavActive(r) {
+  let key = r.name;
+  if (key === "browse") key = "home";
+  else if (key === "creator") key = "creators";
+  else if (key === "event") key = "events";
+  else if (key === "list") key = "lists";
+  else if (key === "series" || key === "notfound") key = "";
+  document.querySelectorAll("[data-nav]").forEach(el => {
+    if (el.getAttribute("data-nav") === key) el.setAttribute("aria-current", "page");
+    else el.removeAttribute("aria-current");
+  });
+}
+
 let routeToken = 0;
+function hideModalForRoute() {
+  if (!modalOverlay.hidden) {
+    modalOverlay.hidden = true;
+    modalRandomMode = false;
+    popOverlay(modalOverlay);
+  }
+}
 function route() {
   const token = ++routeToken;
-  closeMobileNav();
-  modalOverlay.classList.remove("open");
+  closeDrawer(false);
+  hideModalForRoute();
   const r = parseRoute();
   updateNavActive(r);
   if (r.name !== "series" || !r.modalIssue) window.scrollTo({ top: 0 });
-
   const fail = (err) => {
     if (token !== routeToken) return;
     console.error(err);
     pageArea.removeAttribute("aria-busy");
-    pageArea.innerHTML = `<p class="empty-msg">Could not load the archive. Check your connection and reload.</p>`;
+    pageArea.innerHTML = `
+      <header class="page-head">
+        <p class="page-kicker">Error</p>
+        <h1 class="page-title">Could not load the archive</h1>
+        <p class="page-lede">Check your connection and reload the page. <a class="text-link" href="/" data-link>Go to the front page</a>.</p>
+      </header>`;
   };
-
-  currentSeriesView = null;
   currentSeriesProgress = null;
-  if (r.name === "home") { renderHome(); }
-  else if (r.name === "all") { renderAllOrModal(r.params, token).catch(fail); }
-  else if (r.name === "about") { renderAbout(); }
-  else if (r.name === "stats") { renderStats(token).catch(fail); }
-  else if (r.name === "start") { renderStart(token).catch(fail); }
-  else if (r.name === "timeline") { renderTimeline(token).catch(fail); }
-  else if (r.name === "lists") { renderLists(); }
-  else if (r.name === "list") { renderList(r.listId); }
-  else if (r.name === "creators") { renderCreators(token).catch(fail); }
-  else if (r.name === "creator") { renderCreator(r.creatorSlug, token).catch(fail); }
-  else if (r.name === "events") { renderEvents(token).catch(fail); }
-  else if (r.name === "event") { renderEvent(r.eventSlug, token).catch(fail); }
-  else if (r.name === "paths") { renderPaths(token).catch(fail); }
-  else if (r.name === "explore") { renderExplore(token).catch(fail); }
-  else if (r.name === "series") { renderSeries(r.seriesName, r.modalIssue, r.params, token).catch(fail); }
-  else { renderNotFound(); }
+  currentProgressEls = null;
+  if (r.name === "explore") renderExplore();
+  else if (r.name === "browse") renderBrowse();
+  else if (r.name === "all") renderAll(r.params, r.deep || null, token).catch(fail);
+  else if (r.name === "about") renderAbout();
+  else if (r.name === "stats") renderStats(token).catch(fail);
+  else if (r.name === "start") renderStart(token).catch(fail);
+  else if (r.name === "timeline") renderTimeline(token).catch(fail);
+  else if (r.name === "lists") renderLists();
+  else if (r.name === "list") renderList(r.listId);
+  else if (r.name === "creators") renderCreators(token).catch(fail);
+  else if (r.name === "creator") renderCreator(r.creatorSlug, token).catch(fail);
+  else if (r.name === "events") renderEvents(token).catch(fail);
+  else if (r.name === "event") renderEvent(r.eventSlug, token).catch(fail);
+  else if (r.name === "paths") renderPaths(token).catch(fail);
+  else if (r.name === "series") renderSeries(r.seriesName, r.modalIssue, r.params, token).catch(fail);
+  else renderNotFound();
+}
+
+// ---------- Event wiring ----------
+function initEvents() {
+  initCommandPalette();
+  initListDialog();
+  applyTheme(document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark");
+
+  themeToggle.addEventListener("click", () => {
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    const next = isDark ? "light" : "dark";
+    applyTheme(next);
+    try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+  });
+
+  menuToggle.addEventListener("click", () => {
+    if (siteDrawer.classList.contains("open")) closeDrawer();
+    else openDrawer(menuToggle);
+  });
+  drawerClose.addEventListener("click", () => closeDrawer());
+  drawerScrim.addEventListener("click", () => closeDrawer());
+  drawerSearch.addEventListener("click", () => {
+    closeDrawer(false);
+    openCommandBox(drawerSearch);
+  });
+
+  searchBtn.addEventListener("click", () => openCommandBox(searchBtn));
+  randomBtn.addEventListener("click", openRandomIssue);
+  modalRandom.addEventListener("click", openRandomIssue);
+  modalClose.addEventListener("click", closeModalToBase);
+  modalOverlay.addEventListener("click", (e) => { if (e.target === modalOverlay) closeModalToBase(); });
+  modalRead.addEventListener("click", () => {
+    const item = modalList[modalIndex];
+    if (!item) return;
+    const nowRead = !isIssueRead(item.series, item.i);
+    setIssueRead(item.series, item.i, nowRead);
+    syncVisibleRowRead(item.series, item.i, nowRead);
+    renderModal();
+  });
+  modalAddList.addEventListener("click", () => {
+    const item = modalList[modalIndex];
+    if (item) addToListDialog([{ series: item.series, i: item.i }]);
+  });
+  modalPrev.addEventListener("click", () => stepModal(-1));
+  modalNext.addEventListener("click", () => stepModal(1));
+
+  scrollTopBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" }));
+  window.addEventListener("scroll", () => { scrollTopBtn.classList.toggle("visible", window.scrollY > 500); }, { passive: true });
+
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("a[data-link]");
+    if (!a) return;
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const url = new URL(a.href, window.location.href);
+    if (url.origin !== APP_ORIGIN) return;
+    if (a.target && a.target !== "_self") return;
+    e.preventDefault();
+    closeDrawer(false);
+    const next = url.pathname + url.search + url.hash;
+    const cur = window.location.pathname + window.location.search + window.location.hash;
+    if (next === cur) route();
+    else navigate(next);
+  });
+
+  // Close the home hero results when clicking outside the search box.
+  document.addEventListener("click", (e) => {
+    const box = document.getElementById("exploreHeroSearch");
+    if (!box || box.contains(e.target)) return;
+    const res = document.getElementById("exploreSearchResults");
+    const input = document.getElementById("exploreSearchInput");
+    if (res) { res.hidden = true; res.innerHTML = ""; }
+    if (input) { input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      toggleCommandBox();
+      return;
+    }
+    const top = topOverlay();
+    if (!top) return;
+    if (e.key === "Escape") {
+      if (top === listDialogEl) { e.preventDefault(); closeListDialog(); }
+      else if (top === cmdkEl) { e.preventDefault(); closeCommandBox(); }
+      else if (top === modalOverlay) { e.preventDefault(); closeModalToBase(); }
+      else if (top === siteDrawer) { e.preventDefault(); closeDrawer(); }
+      return;
+    }
+    if (top === modalOverlay && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      e.preventDefault();
+      stepModal(e.key === "ArrowLeft" ? -1 : 1);
+      return;
+    }
+    if (e.key === "Tab") {
+      const container = top === modalOverlay ? issueDialog
+        : top === siteDrawer ? siteDrawer
+        : (top.querySelector(".cmdk-box") || top.querySelector(".list-dialog-box") || top);
+      trapTab(e, container);
+    }
+  });
+
+  window.addEventListener("popstate", () => route());
+  window.addEventListener("hashchange", () => route());
 }
 
 // ---------- Boot ----------
@@ -2794,14 +3171,19 @@ function boot() {
     seriesNames = MANIFEST.series.map(s => s.name);
     MANIFEST.series.forEach(s => { SERIES_META[s.name] = s; });
     buildSlugMaps();
-    renderNavList("");
-    initCommandPalette();
+    initEvents();
     route();
   }).catch(err => {
     console.error(err);
     pageArea.removeAttribute("aria-busy");
-    pageArea.innerHTML = `<p class="empty-msg">Could not load the archive index. Check /data/index.json and reload.</p>`;
+    pageArea.innerHTML = `
+      <header class="page-head">
+        <p class="page-kicker">The Long Box</p>
+        <h1 class="page-title">Could not open the archive</h1>
+        <p class="page-lede">Check /data/index.json and reload the page.</p>
+      </header>`;
   });
 }
 
 boot();
+
