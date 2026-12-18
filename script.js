@@ -280,6 +280,7 @@ function applyTheme(theme) {
     themeToggle.setAttribute("aria-label", label);
     themeToggle.setAttribute("title", label);
   }
+  repositionPills();
 }
 
 // ---------- Read/progress tracking ----------
@@ -412,6 +413,8 @@ function skeletonRows(count) {
   return `<div class="skeleton-list" aria-hidden="true">${rows}</div>`;
 }
 function skeletonListPage(kicker, title, lede) {
+  pageArea._skeleton = true;
+  pageArea.classList.remove("view-enter");
   pageArea.setAttribute("aria-busy", "true");
   pageArea.innerHTML = `
     <header class="page-head">
@@ -425,16 +428,195 @@ function skeletonListPage(kicker, title, lede) {
     ${skeletonRows(9)}
   `;
 }
-function skeletonSimplePage(kicker, title, lede, count) {
+function skeletonSimplePage(kicker, title, lede, count, variant) {
+  pageArea._skeleton = true;
+  pageArea.classList.remove("view-enter");
   pageArea.setAttribute("aria-busy", "true");
+  let body;
+  if (variant === "stats") {
+    body = `<div class="stat-grid sk-stat-grid" aria-hidden="true">${Array.from({ length: 4 }, () => `<div class="sk-stat"><span class="sk-block"></span><span class="sk-block"></span></div>`).join("")}</div>
+      <div class="sk-bars" aria-hidden="true">${Array.from({ length: count || 8 }, () => `<div class="sk-bar-row"><span class="sk-block"></span><span class="sk-block"></span><span class="sk-block"></span></div>`).join("")}</div>`;
+  } else if (variant === "timeline") {
+    body = `<div class="sk-year-grid" aria-hidden="true">${Array.from({ length: 12 }, () => `<div class="sk-year"><span class="sk-block"></span><span class="sk-block"></span></div>`).join("")}</div>`;
+  } else if (variant === "cards") {
+    body = `<div class="sk-card-grid" aria-hidden="true">${Array.from({ length: count || 6 }, () => `<div class="sk-card"><span class="sk-block"></span><span class="sk-block"></span></div>`).join("")}</div>`;
+  } else {
+    body = skeletonRows(count || 8);
+  }
   pageArea.innerHTML = `
     <header class="page-head">
       <p class="page-kicker">${esc(kicker)}</p>
       <h1 class="page-title">${esc(title)}</h1>
       ${lede ? `<p class="page-lede">${esc(lede)}</p>` : ""}
     </header>
-    ${skeletonRows(count || 8)}
+    ${body}
   `;
+}
+
+// Hand off from a skeleton to real content with one short fade, once.
+(function observeSkeletonHandoff() {
+  if (!pageArea || typeof MutationObserver === "undefined") return;
+  new MutationObserver(() => {
+    if (!pageArea._skeleton || pageArea.hasAttribute("aria-busy")) return;
+    pageArea._skeleton = false;
+    pageArea.classList.remove("view-enter");
+    void pageArea.offsetWidth;
+    pageArea.classList.add("view-enter");
+    clearTimeout(pageArea._viewTimer);
+    pageArea._viewTimer = setTimeout(() => pageArea.classList.remove("view-enter"), 320);
+  }).observe(pageArea, { childList: true });
+})();
+
+// ---------- Motion helpers: popup origin, close animation, expanding search ----------
+function originFrom(panel, trigger, fallback) {
+  if (!panel) return;
+  if (!trigger || !trigger.getBoundingClientRect || !document.contains(trigger)) {
+    panel.style.transformOrigin = fallback || "";
+    return;
+  }
+  const pr = panel.getBoundingClientRect();
+  const tr = trigger.getBoundingClientRect();
+  if (!pr.width || !pr.height) { panel.style.transformOrigin = fallback || ""; return; }
+  const ox = Math.max(0, Math.min(pr.width, tr.left + tr.width / 2 - pr.left));
+  const oy = Math.max(0, Math.min(pr.height, tr.top + tr.height / 2 - pr.top));
+  panel.style.transformOrigin = `${Math.round(ox)}px ${Math.round(oy)}px`;
+}
+function cancelClose(el) {
+  if (!el) return;
+  if (el._closeTimer) { clearTimeout(el._closeTimer); el._closeTimer = null; }
+  el.classList.remove("is-closing");
+}
+function animateClose(el, finish) {
+  if (!el) { finish(); return; }
+  if (prefersReducedMotion()) { el.classList.remove("is-closing"); finish(); return; }
+  el.classList.add("is-closing");
+  if (el._closeTimer) clearTimeout(el._closeTimer);
+  el._closeTimer = setTimeout(() => {
+    el._closeTimer = null;
+    if (!el.classList.contains("is-closing")) return;
+    el.classList.remove("is-closing");
+    finish();
+  }, 130);
+}
+function initExpandSearch(input, box) {
+  if (!input || !box) return;
+  const hasValue = () => !!input.value.trim();
+  const expand = () => box.classList.add("is-expanded");
+  const collapseIfIdle = () => {
+    if (document.activeElement !== input && !hasValue() && !box.querySelector(".hero-search-results:not([hidden])")) box.classList.remove("is-expanded");
+  };
+  input.addEventListener("focus", expand);
+  input.addEventListener("pointerdown", expand);
+  input.addEventListener("input", () => {
+    box.classList.toggle("has-value", hasValue());
+    if (hasValue()) { box.classList.add("has-value"); expand(); } else collapseIfIdle();
+  });
+  input.addEventListener("blur", () => { setTimeout(collapseIfIdle, 0); });
+  box.classList.toggle("has-value", hasValue());
+  if (hasValue()) expand();
+}
+
+// ---------- Sliding pill indicators ----------
+function updateNavPill(animate) {
+  const nav = document.querySelector(".header-nav");
+  if (!nav) return;
+  let pill = nav.querySelector(".nav-pill");
+  if (!pill) {
+    pill = document.createElement("span");
+    pill.className = "nav-pill";
+    pill.setAttribute("aria-hidden", "true");
+    nav.appendChild(pill);
+  }
+  const active = nav.querySelector('.header-link[aria-current="page"]');
+  const target = nav._hoverLink || active;
+  if (!target) { pill.classList.remove("is-on"); return; }
+  const nr = nav.getBoundingClientRect();
+  const tr = target.getBoundingClientRect();
+  if (!tr.width) { pill.classList.remove("is-on"); return; }
+  if (animate === false) pill.style.transition = "none";
+  pill.style.width = tr.width + "px";
+  pill.style.height = tr.height + "px";
+  pill.style.transform = `translate3d(${tr.left - nr.left}px, ${tr.top - nr.top}px, 0)`;
+  pill.classList.add("is-on");
+  if (animate === false) { void pill.offsetWidth; pill.style.transition = ""; }
+}
+function updateLetterPill(animate) {
+  const row = document.querySelector(".letter-row");
+  if (!row) return;
+  let pill = row.querySelector(".letter-pill");
+  if (!pill) {
+    pill = document.createElement("span");
+    pill.className = "letter-pill";
+    pill.setAttribute("aria-hidden", "true");
+    row.insertBefore(pill, row.firstChild);
+    row.classList.add("has-pill");
+    animate = false;
+  }
+  const active = row.querySelector('.letter-chip[aria-pressed="true"]');
+  if (!active) { pill.classList.remove("is-on"); return; }
+  const rr = row.getBoundingClientRect();
+  const cr = active.getBoundingClientRect();
+  if (!cr.width) { pill.classList.remove("is-on"); return; }
+  if (animate === false) pill.style.transition = "none";
+  pill.style.width = cr.width + "px";
+  pill.style.height = cr.height + "px";
+  pill.style.transform = `translate3d(${cr.left - rr.left}px, ${cr.top - rr.top}px, 0)`;
+  pill.classList.add("is-on");
+  if (animate === false) { void pill.offsetWidth; pill.style.transition = ""; }
+}
+function repositionPills() {
+  updateNavPill(false);
+  updateLetterPill(false);
+}
+
+// ---------- Magnetic buttons / key CTA links ----------
+function initMagnetic() {
+  const fine = window.matchMedia ? window.matchMedia("(hover: hover) and (pointer: fine)") : null;
+  const SELECTOR = ".btn, .start-card, .quick-link";
+  const MAX_PULL = 4;
+  const RADIUS = 76;
+  let raf = 0;
+  let px = -9999, py = -9999;
+  function reset() {
+    document.querySelectorAll(".is-magnetic").forEach(el => { el.style.transform = ""; el.classList.remove("is-magnetic"); });
+  }
+  function frame() {
+    raf = 0;
+    if (prefersReducedMotion() || !fine || !fine.matches) { reset(); return; }
+    document.querySelectorAll(SELECTOR).forEach(el => {
+      const r = el.getBoundingClientRect();
+      if (!r.width || r.bottom < -RADIUS || r.top > window.innerHeight + RADIUS) {
+        if (el.style.transform) { el.style.transform = ""; el.classList.remove("is-magnetic"); }
+        return;
+      }
+      const nx = Math.max(r.left, Math.min(px, r.right));
+      const ny = Math.max(r.top, Math.min(py, r.bottom));
+      const dist = Math.hypot(px - nx, py - ny);
+      if (dist > RADIUS) {
+        if (el.style.transform) { el.style.transform = ""; el.classList.remove("is-magnetic"); }
+        return;
+      }
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const pull = 1 - dist / RADIUS;
+      const tx = Math.max(-MAX_PULL, Math.min(MAX_PULL, (px - cx) * 0.05 * pull));
+      const ty = Math.max(-MAX_PULL, Math.min(MAX_PULL, (py - cy) * 0.05 * pull));
+      el.classList.add("is-magnetic");
+      el.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0)`;
+    });
+  }
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch") return;
+    px = e.clientX; py = e.clientY;
+    if (!raf) raf = requestAnimationFrame(frame);
+  }, { passive: true });
+  document.documentElement.addEventListener("pointerleave", reset);
+  window.addEventListener("blur", reset);
+  if (fine && fine.addEventListener) fine.addEventListener("change", reset);
+  if (window.matchMedia) {
+    const rm = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (rm.addEventListener) rm.addEventListener("change", reset);
+  }
 }
 
 // ---------- Overlay stack, inert and focus trap ----------
@@ -654,16 +836,18 @@ function addToListDialog(items) {
   document.getElementById("listDialogCount").textContent =
     `${pendingListItems.length} issue${pendingListItems.length === 1 ? "" : "s"} selected.`;
   listDialogTrigger = document.activeElement;
+  cancelClose(listDialogEl);
   listDialogEl.hidden = false;
+  originFrom(listDialogEl.querySelector(".list-dialog-box"), listDialogTrigger, "50% 50%");
   pushOverlay(listDialogEl);
   setTimeout(() => { (lists.length ? select : nameInput).focus(); }, 30);
 }
 function closeListDialog() {
-  if (!listDialogEl || listDialogEl.hidden) return;
-  listDialogEl.hidden = true;
+  if (!listDialogEl || listDialogEl.hidden || listDialogEl.classList.contains("is-closing")) return;
   pendingListItems = [];
   popOverlay(listDialogEl);
   if (listDialogTrigger && document.contains(listDialogTrigger) && listDialogTrigger.focus) listDialogTrigger.focus();
+  animateClose(listDialogEl, () => { listDialogEl.hidden = true; });
 }
 
 // ---------- Read toggle on a row ----------
@@ -747,9 +931,11 @@ function openModalAt(list, idx, baseSeries, opts) {
   modalIndex = idx;
   modalBaseSeries = (baseSeries && list[idx] && list[idx].series === baseSeries) ? baseSeries : null;
   modalRandomMode = false;
+  cancelClose(modalOverlay);
   if (modalOverlay.hidden) {
     modalTrigger = document.activeElement;
     modalOverlay.hidden = false;
+    originFrom(issueDialog, modalTrigger, "50% 0");
     pushOverlay(modalOverlay);
   }
   renderModal();
@@ -816,14 +1002,14 @@ function renderModal() {
   }
 }
 function closeModalToBase() {
-  if (modalOverlay.hidden) return;
-  modalOverlay.hidden = true;
+  if (modalOverlay.hidden || modalOverlay.classList.contains("is-closing")) return;
   modalRandomMode = false;
   popOverlay(modalOverlay);
   history.replaceState(null, "", modalReturnPath + window.location.search);
   if (typeof LongBoxSEO !== "undefined") LongBoxSEO.apply(currentBaseMeta);
   if (modalTrigger && document.contains(modalTrigger) && typeof modalTrigger.focus === "function") modalTrigger.focus();
   else if (pageArea && pageArea.focus) pageArea.focus({ preventScroll: true });
+  animateClose(modalOverlay, () => { modalOverlay.hidden = true; });
 }
 
 // ---------- Previous / Next along the full reading order ----------
@@ -902,9 +1088,11 @@ function openRandomIssue() {
     modalIndex = 0;
     modalRandomMode = true;
     modalBaseSeries = null;
+    cancelClose(modalOverlay);
     if (modalOverlay.hidden) {
       modalTrigger = document.activeElement;
       modalOverlay.hidden = false;
+      originFrom(issueDialog, modalTrigger, "50% 0");
       pushOverlay(modalOverlay);
     }
     renderModal();
@@ -1034,22 +1222,34 @@ const LBSelect = (function () {
       if (menuOpen || select.disabled) return;
       if (!select.options.length) return;
       document.querySelectorAll(".lb-select.is-open").forEach(el => { if (el !== wrap && el._lbClose) el._lbClose(); });
+      clearTimeout(wrap._lbTimer);
+      wrap.classList.remove("is-closing");
       menuOpen = true;
       active = Math.max(0, select.selectedIndex);
-      wrap.classList.add("is-open");
-      btn.setAttribute("aria-expanded", "true");
       menu.hidden = false;
       renderMenu();
       positionMenu();
+      menu.style.transformOrigin = menu.classList.contains("is-up") ? "50% 100%" : "50% 0";
+      wrap.classList.add("is-open");
+      btn.setAttribute("aria-expanded", "true");
     }
     function closeMenu(refocus) {
       if (!menuOpen) return;
       menuOpen = false;
       wrap.classList.remove("is-open");
       btn.setAttribute("aria-expanded", "false");
-      menu.hidden = true;
       btn.removeAttribute("aria-activedescendant");
       if (refocus) btn.focus();
+      if (prefersReducedMotion()) {
+        wrap.classList.remove("is-closing");
+        menu.hidden = true;
+        return;
+      }
+      wrap.classList.add("is-closing");
+      clearTimeout(wrap._lbTimer);
+      wrap._lbTimer = setTimeout(() => {
+        if (!menuOpen) { menu.hidden = true; wrap.classList.remove("is-closing"); }
+      }, 125);
     }
     wrap._lbClose = () => closeMenu(false);
     wrap._lbRefresh = sync;
@@ -1288,6 +1488,7 @@ function buildFilterTools(host, items, params, onChange) {
     </div>`;
   host.appendChild(wrap);
   wrap.querySelectorAll("select.field-select").forEach(LBSelect.enhance);
+  initExpandSearch(wrap.querySelector("#fQ"), wrap.querySelector(".toolbar-search"));
 
   let chipDefs = [];
   const activeBox = wrap.querySelector("#activeFilters");
@@ -1609,11 +1810,13 @@ function openCommandBox(trigger) {
   if (!cmdkEl) return;
   if (cmdkEl.classList.contains("open")) { cmdkInput.focus(); return; }
   cmdkTrigger = trigger || document.activeElement;
+  cancelClose(cmdkEl);
   cmdkEl.classList.add("open");
   pushOverlay(cmdkEl);
   cmdkInput.value = "";
   cmdkActive = 0;
   drawCommandResults("");
+  originFrom(cmdkEl.querySelector(".cmdk-box"), cmdkTrigger, "50% 0");
   cmdkInput.focus();
 }
 function closeCommandBox() {
@@ -1621,6 +1824,7 @@ function closeCommandBox() {
   cmdkEl.classList.remove("open");
   popOverlay(cmdkEl);
   if (cmdkTrigger && document.contains(cmdkTrigger) && cmdkTrigger.focus) cmdkTrigger.focus();
+  animateClose(cmdkEl, () => {});
 }
 function drawCommandResults(rawQuery) {
   if (!cmdkResults) return;
@@ -1856,6 +2060,11 @@ function renderExplore() {
   heroInput.addEventListener("input", () => {
     clearTimeout(heroTimer);
     const val = heroInput.value;
+    if (heroResults.hidden && val.trim().length >= 2) {
+      heroResults.innerHTML = `<div class="skeleton-list" aria-hidden="true">${Array.from({ length: 3 }, () => `<div class="sk-row"><span class="sk-block sk-date"></span><span class="sk-block sk-line"></span><span class="sk-block sk-chip"></span></div>`).join("")}</div>`;
+      heroResults.hidden = false;
+      heroInput.setAttribute("aria-expanded", "true");
+    }
     heroTimer = setTimeout(() => drawHeroResults(val), 120);
   });
   heroInput.addEventListener("keydown", (e) => {
@@ -1869,6 +2078,7 @@ function renderExplore() {
       if (row) navigate(row.getAttribute("href"));
     } else if (e.key === "Tab") { closeHero(); }
   });
+  initExpandSearch(heroInput, document.getElementById("exploreHeroSearch"));
 }
 
 // ---------- Views: series index (/browse) ----------
@@ -1920,6 +2130,7 @@ function renderBrowse() {
     <div class="pager-host" id="browsePager"></div>`;
 
   LBSelect.enhance(document.getElementById("browseSort"));
+  initExpandSearch(document.getElementById("browseQ"), pageArea.querySelector(".browse-search"));
   const listEl = document.getElementById("seriesList");
   const countEl = document.getElementById("browseCount");
   const pagerEl = document.getElementById("browsePager");
@@ -1953,6 +2164,7 @@ function renderBrowse() {
     letterRow.querySelectorAll(".letter-chip").forEach(btn => {
       btn.setAttribute("aria-pressed", String(btn.getAttribute("data-letter") === state.letter));
     });
+    updateLetterPill(true);
   }
   function focusBrowseTop() {
     const top = listEl.getBoundingClientRect().top + window.scrollY - 84;
@@ -2256,7 +2468,7 @@ function renderStart(token) {
     crumbs: [{ name: "Where to start", path: "/start" }],
     schema: { "@type": "WebPage", name: "Where to Start with Comics — New to Comics?" },
   });
-  skeletonSimplePage("Where to start", "Pick an entry point", "Loading the archive to find real issues to start from.", 6);
+  skeletonSimplePage("Where to start", "Pick an entry point", "Loading the archive to find real issues to start from.", 6, "cards");
   return loadAllIssues().then(items => {
     if (token !== routeToken) return;
     pageArea.removeAttribute("aria-busy");
@@ -2381,7 +2593,7 @@ function renderPaths(token) {
     crumbs: [{ name: "Reading paths", path: "/paths" }],
     schema: { "@type": "CollectionPage", name: "Reading Paths", numberOfItems: 5 },
   });
-  skeletonSimplePage("Reading paths", "Guided paths", "Finding the issues for each path.", 6);
+  skeletonSimplePage("Reading paths", "Guided paths", "Finding the issues for each path.", 6, "cards");
   return loadAllIssues().then(items => {
     if (token !== routeToken) return;
     pageArea.removeAttribute("aria-busy");
@@ -2491,7 +2703,7 @@ function renderStats(token) {
     crumbs: [{ name: "Archive statistics", path: "/stats" }],
     schema: { "@type": "WebPage", name: "Archive Statistics — The Long Box" },
   });
-  skeletonSimplePage("Statistics", "Where you are", "Counting every issue and filing the numbers.", 8);
+  skeletonSimplePage("Statistics", "Where you are", "Counting every issue and filing the numbers.", 8, "stats");
   return loadAllIssues().then(items => {
     if (token !== routeToken) return;
     pageArea.removeAttribute("aria-busy");
@@ -2591,7 +2803,7 @@ function renderTimeline(token) {
     crumbs: [{ name: "Timeline by year", path: "/timeline" }],
     schema: { "@type": "CollectionPage", name: "Timeline by Year" },
   });
-  skeletonSimplePage("Timeline", "Year by year", "Loading the archive to count each year.", 8);
+  skeletonSimplePage("Timeline", "Year by year", "Loading the archive to count each year.", 8, "timeline");
   return loadAllIssues().then(items => {
     if (token !== routeToken) return;
     pageArea.removeAttribute("aria-busy");
@@ -3201,11 +3413,15 @@ function updateNavActive(r) {
     if (el.getAttribute("data-nav") === key) el.setAttribute("aria-current", "page");
     else el.removeAttribute("aria-current");
   });
+  const nav = document.querySelector(".header-nav");
+  if (nav) nav._hoverLink = null;
+  updateNavPill(!!document.querySelector(".header-nav .nav-pill.is-on"));
 }
 
 let routeToken = 0;
 function hideModalForRoute() {
   if (!modalOverlay.hidden) {
+    cancelClose(modalOverlay);
     modalOverlay.hidden = true;
     modalRandomMode = false;
     popOverlay(modalOverlay);
@@ -3253,6 +3469,34 @@ function route() {
 function initEvents() {
   initCommandPalette();
   initListDialog();
+  initMagnetic();
+  const headerNav = document.querySelector(".header-nav");
+  if (headerNav) {
+    const hoverPill = (e) => {
+      const a = e.target.closest(".header-link");
+      if (!a) return;
+      headerNav._hoverLink = a;
+      headerNav.classList.add("is-hovering");
+      updateNavPill(true);
+    };
+    const unhoverPill = () => {
+      if (!headerNav._hoverLink) return;
+      headerNav._hoverLink = null;
+      headerNav.classList.remove("is-hovering");
+      updateNavPill(true);
+    };
+    headerNav.addEventListener("pointerover", hoverPill);
+    headerNav.addEventListener("pointerleave", unhoverPill);
+    headerNav.addEventListener("focusin", hoverPill);
+    headerNav.addEventListener("focusout", unhoverPill);
+    headerNav.addEventListener("click", () => {
+      headerNav._hoverLink = null;
+      headerNav.classList.remove("is-hovering");
+    });
+  }
+  window.addEventListener("resize", repositionPills);
+  window.addEventListener("load", repositionPills);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(repositionPills).catch(() => {});
   applyTheme(document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark");
 
   themeToggle.addEventListener("click", () => {
@@ -3356,6 +3600,7 @@ function initEvents() {
 
 // ---------- Boot ----------
 function boot() {
+  pageArea._skeleton = true;
   pageArea.setAttribute("aria-busy", "true");
   pageArea.innerHTML = `
     <header class="page-head">
