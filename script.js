@@ -2115,7 +2115,7 @@ function renderBrowse() {
     <header class="page-head">
       <p class="page-kicker">Series index &middot; Comic database</p>
       <h1 class="page-title">All series</h1>
-      <p class="page-lede">${num(MANIFEST.seriesCount)} series and ${num(MANIFEST.issueCount)} comic book issues, ${esc(MANIFEST.firstDate)} to ${esc(MANIFEST.lastDate)}. Search the comic database by series name, sort by year or issue count, and open any series to read its issues in comic reading order.</p>
+      <p class="page-lede">Looking for a series to read? Every title in the archive is here, from Fantastic Four to the newest launches. Search by name, filter by letter, or sort the list.</p>
     </header>
     <div class="browse-controls">
       <label class="field browse-search"><span class="field-label">Filter series</span><input id="browseQ" class="field-input" type="search" autocomplete="off" placeholder="Part of a series name" value="${esc(state.q)}"></label>
@@ -2261,7 +2261,7 @@ function renderAll(params, deep, token) {
       <header class="page-head">
         <p class="page-kicker">Comic reading order &middot; every series interleaved</p>
         <h1 class="page-title">The full reading order</h1>
-        <p class="page-lede">Every catalogued issue, sorted by the month it hit the stands. ${num(items.length)} comic book issues across ${num(MANIFEST.seriesCount)} series, in one comic reading order.</p>
+        <p class="page-lede">Read Marvel the way its first fans did. Every issue from every series sits side by side, in the month it came out. Start at the top, or filter by year, era or writer.</p>
       </header>
       ${timelineStrip(items, state.year)}
       <p class="timeline-jump"><a class="text-link" href="/timeline" data-link>Open the year-by-year timeline &rarr;</a></p>
@@ -2291,7 +2291,7 @@ function renderSeries(name, modalIssue, params, token) {
     crumbs: [{ name: "Series index", path: "/browse" }, { name: meta.name, path: "/series/" + meta.slug }],
     schema: { "@type": "CollectionPage", name: `${meta.name} \u2014 Reading Order`, numberOfItems: meta.count },
   });
-  if (!SERIES_CACHE.has(name)) skeletonListPage(meta.era, name, `${meta.count} issues, ${meta.first.d} to ${meta.last.d}.`);
+  if (!SERIES_CACHE.has(name)) skeletonListPage(meta.era, name, `Every issue of ${name} in comic reading order, ${meta.first.d} to ${meta.last.d}.`);
   return loadSeriesIssues(name).then(items => {
     if (token !== routeToken) return;
     if (!items.length) { renderNotFound(); return; }
@@ -2304,7 +2304,7 @@ function renderSeries(name, modalIssue, params, token) {
       <header class="page-head">
         <p class="page-kicker">${esc(eraList.map(eraLabel).join(" \u00b7 "))}</p>
         <h1 class="page-title">${esc(name)}</h1>
-        <p class="page-lede">${num(items.length)} issue${items.length === 1 ? "" : "s"}, ${esc(meta.first.d)} to ${esc(meta.last.d)}. Read in comic reading order, or filter the list below by era, year, creator or importance.</p>
+        <p class="page-lede">Every issue of ${esc(name)} in comic reading order, from ${esc(meta.first.d)} to ${esc(meta.last.d)}. Read from the start, mark issues as read, or filter by era, year, writer or importance.</p>
         <dl class="head-figures">
           <div><dt>Issues</dt><dd>${num(items.length)}</dd></div>
           <div><dt>First</dt><dd>#${esc(items[0].i)} &middot; ${esc(items[0].d)}</dd></div>
@@ -2565,7 +2565,7 @@ function renderStart(token) {
       <header class="page-head">
         <p class="page-kicker">Where to start</p>
         <h1 class="page-title">Six ways in</h1>
-        <p class="page-lede">New to comics or returning after a break? The comic database is ${num(MANIFEST.issueCount)} issues deep. Pick one of these entry points into the Marvel reading order and read forward; the full comic reading order is always one click away.</p>
+        <p class="page-lede">New to comics, or coming back after a break? You do not need to start in 1961. Pick one of these six entry points, then read forward at your own pace.</p>
       </header>
       <div class="stops">
         ${stops.map((stop, i) => `
@@ -2664,7 +2664,7 @@ function renderPaths(token) {
       <header class="page-head">
         <p class="page-kicker">Reading paths</p>
         <h1 class="page-title">Guided paths</h1>
-        <p class="page-lede">Five short routes through real issues in the comic reading order. Add a whole path to a list in one click, then share it.</p>
+        <p class="page-lede">Short guided routes through the Marvel reading order, each built from real issues. Follow one from start to finish, add the whole path to a list, or share it with a friend.</p>
       </header>
       ${definitions.map(path => {
         const steps = path.steps.filter(Boolean);
@@ -2745,7 +2745,7 @@ function renderStats(token) {
       <header class="page-head">
         <p class="page-kicker">Statistics</p>
         <h1 class="page-title">Where you are</h1>
-        <p class="page-lede">Every number below comes from the comic database files themselves, counted when this page loads. No estimates.</p>
+        <p class="page-lede">A quick look at the size and shape of the archive: how many issues and series there are, who wrote the most, and how the collection grew year by year.</p>
       </header>
       <dl class="stat-grid">
         <div class="stat-cell"><dt>Issues</dt><dd>${num(items.length)}</dd><dd class="stat-sub">in reading order</dd></div>
@@ -2820,7 +2820,7 @@ function renderTimeline(token) {
       <header class="page-head">
         <p class="page-kicker">Cover-date timeline</p>
         <h1 class="page-title">Year by year</h1>
-        <p class="page-lede">${years.length} cover years, ${num(items.length)} issues. Each block names the series with the most issues that year; open a year to filter the comic reading order.</p>
+        <p class="page-lede">See how the archive grew, year by year. Each card shows how many issues came out that year and the series with the most. Open a year to read its issues in order.</p>
       </header>
       <div class="timeline-years">
         ${years.map(([year, entry]) => {
@@ -2901,7 +2901,7 @@ function renderCreators(token) {
       <header class="page-head">
         <p class="page-kicker">Creators &middot; comic database</p>
         <h1 class="page-title">Every credited writer</h1>
-        <p class="page-lede">${num(list.length)} writers, split from the writer field on ${num(items.length)} issues. Browse the comic database by creator; co-writer credits are counted for each name.</p>
+        <p class="page-lede">Meet the writers behind the comics. Pick a name to see every issue they worked on, grouped by series and ready to open in the Marvel reading order.</p>
       </header>
       <div class="directory-bar">
         <label class="field" for="creatorFilter"><span class="field-label">Filter writers</span>
@@ -3001,7 +3001,7 @@ function renderCreator(slug, token) {
       <header class="page-head">
         <p class="page-kicker">Creator &middot; writer</p>
         <h1 class="page-title">${esc(entry.name)}</h1>
-        <p class="page-lede">${num(count)} issue${count === 1 ? "" : "s"} across ${groupList.length} series, ${issues[0].y}&ndash;${issues[issues.length - 1].y}.</p>
+        <p class="page-lede">Every issue credited to ${esc(entry.name)}: ${num(count)} in all, across ${groupList.length} series. Browse them by series, or open the full reading order to see where they fit.</p>
         <div class="creator-actions">
           <a class="btn btn-ghost" href="${filterHref}" data-link>Open in full reading order</a>
           <button class="btn btn-ghost" id="addCreatorList" type="button">Add all to a list</button>
@@ -3128,7 +3128,7 @@ function renderEvents(token) {
       <header class="page-head">
         <p class="page-kicker">Events &middot; Marvel reading order</p>
         <h1 class="page-title">Event guides</h1>
-        <p class="page-lede">Every event name in the issue tags, with its issue count and year span. Open one to see the main series and the tie-ins in comic reading order.</p>
+        <p class="page-lede">Big crossover events bring several series together into one story. Pick an event to see its main series and tie-ins in reading order, so you know what to read and when.</p>
       </header>
       <h2 class="visually-hidden">Events</h2>
       <div class="event-list">
@@ -3170,7 +3170,7 @@ function renderEvent(slug, token) {
       <header class="page-head">
         <p class="page-kicker">Event guide</p>
         <h1 class="page-title">${esc(entry.name)}</h1>
-        <p class="page-lede">${num(count)} tagged issue${count === 1 ? "" : "s"} across ${seriesCount} series, ${esc(first.d)} to ${esc(last.d)}.</p>
+        <p class="page-lede">The full reading order for ${esc(entry.name)}: the main event series and its tie-ins, listed in cover-date order. Follow along, or add the whole event to a reading list.</p>
         <div class="creator-actions">
           <a class="btn btn-ghost" href="/all?event=${encodeURIComponent(entry.name)}" data-link>Open in full reading order</a>
           <button class="btn btn-ghost" id="addEventList" type="button">Add all to a list</button>
@@ -3222,7 +3222,7 @@ function renderLists() {
     <header class="page-head">
       <p class="page-kicker">Reading lists</p>
       <h1 class="page-title">My List</h1>
-      <p class="page-lede">Lists live in this browser. A share link carries the whole list, so another device can rebuild it without an account. Use My List to plan your comic reading order.</p>
+      <p class="page-lede">Plan your comic reading in one place. Make a list, add issues as you go, and share it with a link that opens on any device. No account needed.</p>
     </header>
     <form class="list-create" id="listCreateForm">
       <label class="visually-hidden" for="listCreateName">New list name</label>
@@ -3276,7 +3276,7 @@ function renderList(id) {
       <header class="page-head">
         <p class="page-kicker">Reading list</p>
         <h1 class="page-title">List not found</h1>
-        <p class="page-lede">This list is not in this browser. Open the full share link (it carries the list after the #), or <a class="text-link" href="/lists" data-link>go to My lists</a>.</p>
+        <p class="page-lede">We could not find this list in this browser. Open the full share link you were sent, or go to <a class="text-link" href="/lists" data-link>My lists</a> to start a new one.</p>
       </header>`;
     return;
   }
@@ -3285,7 +3285,7 @@ function renderList(id) {
     <header class="page-head">
       <p class="page-kicker">Reading list</p>
       <h1 class="page-title">${esc(list.name)}</h1>
-      <p class="page-lede">${list.items.length} issue${list.items.length === 1 ? "" : "s"}. Stored in this browser; the share link rebuilds it elsewhere.</p>
+      <p class="page-lede">${list.items.length} issue${list.items.length === 1 ? "" : "s"} in this list, saved in this browser. Copy the share link below to open the same list on another device.</p>
       ${rebuilt ? `<p class="list-rebuilt">Rebuilt from the shared link and saved to this browser.</p>` : ""}
     </header>
     <div class="share-box">
