@@ -100,6 +100,13 @@ const ERA_NOTES = {
   "Vol. 4 — Modern Age": "The modern line: the 1991 relaunches, Heroes Reborn, the Ultimate imprint's shadow, Civil War, and Marvel NOW!.",
   "Vol. 4 — New Era": "The post-Secret Wars line: All-New, All-Different Marvel, still being built out issue by issue."
 };
+// Display labels for eras whose raw data names repeat a volume number.
+// The raw names stay as data keys and URL values.
+const ERA_LABELS = {
+  "Vol. 4 — Modern Age": "Vol. 4, Part 1 — Modern Age",
+  "Vol. 4 — New Era": "Vol. 4, Part 2 — New Era"
+};
+function eraLabel(name) { return ERA_LABELS[name] || name; }
 
 function replaceURLParams(updates) {
   const url = new URL(window.location.href);
@@ -394,7 +401,7 @@ function applyBaseSEO(meta) {
   currentBaseMeta = meta;
   if (typeof LongBoxSEO !== "undefined") LongBoxSEO.apply(meta);
 }
-const descHome = () => `The Long Box is a free Marvel Comics reading order. Every issue of every Earth-616 series, ${num(MANIFEST.issueCount)} in all, from Fantastic Four #1 (1961) to ${MANIFEST.lastDate}.`;
+const descHome = () => `The Long Box is a free comic reading guide and comic database. Follow the Marvel reading order from Fantastic Four #1 in 1961, browse ${num(MANIFEST.issueCount)} comic book issues by year, creator or character, and find where to start with comics. DC comics and more Marvel universes are coming.`;
 
 // ---------- Skeleton loading ----------
 function skeletonRows(count) {
@@ -604,9 +611,10 @@ function initListDialog() {
     <div class="list-dialog-box" role="dialog" aria-modal="true" aria-labelledby="listDialogTitle">
       <h2 id="listDialogTitle">Add to a list</h2>
       <p class="list-dialog-count" id="listDialogCount"></p>
-      <label class="list-dialog-label" id="listDialogSelectLabel">Choose a list
-        <select id="listDialogSelect" class="field-select"></select>
-      </label>
+      <div class="list-dialog-label" id="listDialogSelectLabel">
+        <span>Choose a list</span>
+        <select id="listDialogSelect" class="field-select" aria-label="Choose a list"></select>
+      </div>
       <label class="list-dialog-label">Or name a new list
         <input id="listDialogName" class="field-input" type="text" maxlength="80" autocomplete="off" placeholder="My reading list">
       </label>
@@ -617,6 +625,7 @@ function initListDialog() {
     </div>`;
   document.body.appendChild(listDialogEl);
   const select = document.getElementById("listDialogSelect");
+  LBSelect.enhance(select);
   const nameInput = document.getElementById("listDialogName");
   listDialogEl.querySelector("#listDialogCancel").addEventListener("click", closeListDialog);
   listDialogEl.addEventListener("click", (e) => { if (e.target === listDialogEl) closeListDialog(); });
@@ -638,6 +647,7 @@ function addToListDialog(items) {
   const lists = getLists();
   const select = document.getElementById("listDialogSelect");
   select.innerHTML = lists.map(l => `<option value="${esc(l.id)}">${esc(l.name)} (${l.items.length})</option>`).join("");
+  LBSelect.refresh(select);
   document.getElementById("listDialogSelectLabel").hidden = lists.length === 0;
   const nameInput = document.getElementById("listDialogName");
   nameInput.value = "";
@@ -770,7 +780,7 @@ function renderModal() {
     ${writerRow}
     <div><dt>Cover date</dt><dd>${esc(item.d)}</dd></div>
     <div><dt>Story year</dt><dd>${item.sy ? esc(item.sy) : '<span class="meta-unknown">Not recorded</span>'}</dd></div>
-    <div><dt>Era</dt><dd>${esc(item.v)}</dd></div>
+    <div><dt>Era</dt><dd>${esc(eraLabel(item.v))}</dd></div>
     <div><dt>Importance</dt><dd>${esc(item.imp)}</dd></div>
     <div><dt>Series</dt><dd><a class="text-link" href="${buildPath("series", { seriesName: item.series })}" data-link>${esc(item.series)}</a></dd></div>
   `;
@@ -794,7 +804,7 @@ function renderModal() {
   const path = modalPathFor(item);
   const description = (enr && enr.s)
     ? enr.s
-    : `${item.series} #${item.i}, cover date ${item.d}. Part of The Long Box Marvel Earth-616 reading order.`;
+    : `${item.series} #${item.i}, cover date ${item.d}. Part of The Long Box comic reading guide and Marvel reading order.`;
   if (typeof LongBoxSEO !== "undefined") {
     LongBoxSEO.apply({
       title: `${item.series} #${item.i} — The Long Box`,
@@ -940,6 +950,192 @@ function renderPager(host, page, totalPages, onGo, label) {
   jumpInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); jump(); } });
 }
 
+// ---------- Custom select dropdown ----------
+// Every <select class="field-select"> keeps its native element as the real
+// control (value, change event, form semantics). A styled button and listbox
+// sit on top so the visible menu matches the theme in both editions.
+const LBSelect = (function () {
+  let seq = 0;
+  function labelFor(select) {
+    if (select.getAttribute("aria-label")) return select.getAttribute("aria-label");
+    if (select.id) {
+      const lab = document.querySelector(`label[for="${select.id}"]`);
+      if (lab) return lab.textContent.trim();
+    }
+    const wrapLabel = select.closest("label");
+    if (wrapLabel) {
+      const fl = wrapLabel.querySelector(".field-label");
+      return (fl ? fl.textContent : wrapLabel.textContent).trim();
+    }
+    return "";
+  }
+  function enhance(select) {
+    if (!select || select.dataset.lbSelect === "1") return;
+    select.dataset.lbSelect = "1";
+    const id = "lbs-" + (++seq);
+    const wrap = document.createElement("div");
+    wrap.className = "lb-select";
+    select.parentNode.insertBefore(wrap, select);
+    wrap.appendChild(select);
+    select.classList.add("lb-select-native");
+    select.setAttribute("tabindex", "-1");
+    select.setAttribute("aria-hidden", "true");
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "lb-select-btn";
+    btn.id = id + "-btn";
+    btn.setAttribute("aria-haspopup", "listbox");
+    btn.setAttribute("aria-expanded", "false");
+    btn.setAttribute("aria-controls", id + "-list");
+    const name = labelFor(select);
+    if (name) btn.setAttribute("aria-label", name);
+    btn.innerHTML = `<span class="lb-select-value"></span><svg class="lb-select-chev" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const menu = document.createElement("ul");
+    menu.className = "lb-menu";
+    menu.id = id + "-list";
+    menu.setAttribute("role", "listbox");
+    menu.setAttribute("aria-label", name || "Options");
+    menu.hidden = true;
+    wrap.appendChild(btn);
+    wrap.appendChild(menu);
+
+    let menuOpen = false;
+    let active = -1;
+    let typeBuf = "";
+    let typeTimer = null;
+
+    function opts() {
+      return Array.from(select.options).map(o => ({ value: o.value, label: o.textContent, disabled: o.disabled }));
+    }
+    function renderMenu() {
+      const list = opts();
+      menu.innerHTML = list.map((o, i) => `<li class="lb-option${i === select.selectedIndex ? " is-selected" : ""}${i === active ? " is-active" : ""}" role="option" id="${id}-opt-${i}" aria-selected="${i === select.selectedIndex}" data-i="${i}">${esc(o.label)}</li>`).join("");
+      if (active >= 0) btn.setAttribute("aria-activedescendant", id + "-opt-" + active);
+      else btn.removeAttribute("aria-activedescendant");
+      const activeEl = menu.querySelector(".lb-option.is-active");
+      if (activeEl && activeEl.scrollIntoView) activeEl.scrollIntoView({ block: "nearest" });
+    }
+    function positionMenu() {
+      menu.classList.remove("is-up");
+      const rect = btn.getBoundingClientRect();
+      const needed = Math.min(menu.scrollHeight || 0, 300);
+      if (window.innerHeight - rect.bottom < needed + 8 && rect.top > needed + 8) menu.classList.add("is-up");
+    }
+    function sync() {
+      const o = select.options[select.selectedIndex];
+      btn.querySelector(".lb-select-value").textContent = o ? o.textContent : "";
+      if (name) btn.setAttribute("aria-label", o ? `${name}: ${o.textContent}` : name);
+      btn.disabled = !!select.disabled;
+      wrap.classList.toggle("is-disabled", !!select.disabled);
+      if (menuOpen) renderMenu();
+    }
+    function openMenu() {
+      if (menuOpen || select.disabled) return;
+      if (!select.options.length) return;
+      document.querySelectorAll(".lb-select.is-open").forEach(el => { if (el !== wrap && el._lbClose) el._lbClose(); });
+      menuOpen = true;
+      active = Math.max(0, select.selectedIndex);
+      wrap.classList.add("is-open");
+      btn.setAttribute("aria-expanded", "true");
+      menu.hidden = false;
+      renderMenu();
+      positionMenu();
+    }
+    function closeMenu(refocus) {
+      if (!menuOpen) return;
+      menuOpen = false;
+      wrap.classList.remove("is-open");
+      btn.setAttribute("aria-expanded", "false");
+      menu.hidden = true;
+      btn.removeAttribute("aria-activedescendant");
+      if (refocus) btn.focus();
+    }
+    wrap._lbClose = () => closeMenu(false);
+    wrap._lbRefresh = sync;
+    function choose(i) {
+      const list = opts();
+      if (i < 0 || i >= list.length) return;
+      const changed = select.selectedIndex !== i;
+      select.selectedIndex = i;
+      closeMenu(true);
+      if (changed) select.dispatchEvent(new Event("change", { bubbles: true }));
+      sync();
+    }
+    function move(delta) {
+      const list = opts();
+      if (!list.length) return;
+      active = (active + delta + list.length) % list.length;
+      renderMenu();
+    }
+    function typeAhead(ch) {
+      typeBuf += ch.toLowerCase();
+      clearTimeout(typeTimer);
+      typeTimer = setTimeout(() => { typeBuf = ""; }, 700);
+      const list = opts();
+      const start = menuOpen ? Math.max(0, active) : Math.max(0, select.selectedIndex);
+      for (let n = 0; n < list.length; n++) {
+        const idx = (start + n) % list.length;
+        if (list[idx].label.toLowerCase().startsWith(typeBuf)) {
+          if (menuOpen) { active = idx; renderMenu(); }
+          else choose(idx);
+          return;
+        }
+      }
+    }
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (menuOpen) closeMenu(true); else openMenu();
+    });
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!menuOpen) { openMenu(); return; }
+        move(e.key === "ArrowDown" ? 1 : -1);
+      } else if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if (menuOpen) choose(active); else openMenu();
+      } else if (e.key === "Escape") {
+        if (menuOpen) { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
+      } else if (e.key === "Tab") {
+        if (menuOpen) closeMenu(false);
+      } else if (e.key === "Home" && menuOpen) {
+        e.preventDefault(); active = 0; renderMenu();
+      } else if (e.key === "End" && menuOpen) {
+        e.preventDefault(); active = opts().length - 1; renderMenu();
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        typeAhead(e.key);
+      }
+    });
+    menu.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const opt = e.target.closest(".lb-option");
+      if (opt) choose(Number(opt.getAttribute("data-i")));
+    });
+    menu.addEventListener("mousemove", (e) => {
+      const opt = e.target.closest(".lb-option");
+      if (!opt) return;
+      const i = Number(opt.getAttribute("data-i"));
+      if (i !== active) { active = i; renderMenu(); }
+    });
+    select.addEventListener("change", sync);
+    document.addEventListener("pointerdown", (e) => {
+      if (menuOpen && !wrap.contains(e.target)) closeMenu(false);
+    });
+    wrap.addEventListener("focusout", (e) => {
+      if (menuOpen && !wrap.contains(e.relatedTarget)) closeMenu(false);
+    });
+    window.addEventListener("resize", () => { if (menuOpen) closeMenu(false); });
+    sync();
+  }
+  function refresh(select) {
+    if (!select) return;
+    const wrap = select.closest(".lb-select");
+    if (wrap && wrap._lbRefresh) wrap._lbRefresh();
+  }
+  return { enhance, refresh };
+})();
+
 // ---------- Filter state ----------
 function parseMulti(param) {
   return param ? param.split(",").filter(Boolean) : [];
@@ -1069,7 +1265,7 @@ function buildFilterTools(host, items, params, onChange) {
           ${IMPORTANCE_ORDER.map(v => `<label class="check-row"><input type="checkbox" value="${esc(v)}" data-imp${state.imp.includes(v) ? " checked" : ""}><span>${esc(v)}</span></label>`).join("")}
         </div></fieldset>
         <fieldset class="filter-group"><legend>Era</legend><div class="check-list">
-          ${eras.map(v => `<label class="check-row"><input type="checkbox" value="${esc(v)}" data-era${state.era.includes(v) ? " checked" : ""}><span>${esc(v)}</span></label>`).join("")}
+          ${eras.map(v => `<label class="check-row"><input type="checkbox" value="${esc(v)}" data-era${state.era.includes(v) ? " checked" : ""}><span>${esc(eraLabel(v))}</span></label>`).join("")}
         </div></fieldset>
         <div class="filter-col">
           <label class="field"><span class="field-label">Year</span><select id="fYear" class="field-select"><option value="all">All years</option>${years.map(y => `<option value="${y}"${String(state.year) === String(y) ? " selected" : ""}>${y}</option>`).join("")}</select></label>
@@ -1091,6 +1287,7 @@ function buildFilterTools(host, items, params, onChange) {
       </div>
     </div>`;
   host.appendChild(wrap);
+  wrap.querySelectorAll("select.field-select").forEach(LBSelect.enhance);
 
   let chipDefs = [];
   const activeBox = wrap.querySelector("#activeFilters");
@@ -1120,11 +1317,12 @@ function buildFilterTools(host, items, params, onChange) {
     wrap.querySelector("#fSeries").value = state.series;
     wrap.querySelector("#fEvent").value = state.event;
     wrap.querySelector("#fQ").value = state.q;
+    wrap.querySelectorAll("select.field-select").forEach(LBSelect.refresh);
   }
   function updateChips() {
     const chips = [];
     state.imp.forEach(v => chips.push({ label: "Importance: " + v, patch: { imp: state.imp.filter(x => x !== v) } }));
-    state.era.forEach(v => chips.push({ label: "Era: " + v, patch: { era: state.era.filter(x => x !== v) } }));
+    state.era.forEach(v => chips.push({ label: "Era: " + eraLabel(v), patch: { era: state.era.filter(x => x !== v) } }));
     if (state.year !== "all") chips.push({ label: "Year: " + state.year, patch: { year: "all" } });
     if (state.from) chips.push({ label: "From: " + state.from, patch: { from: "" } });
     if (state.to) chips.push({ label: "To: " + state.to, patch: { to: "" } });
@@ -1210,7 +1408,7 @@ function issueRowHTML(item, idx, showSeries, href) {
       <h3 class="issue-title"><a class="issue-link" href="${href}" data-link aria-label="${esc(ariaTitle)}">${showSeries ? `<span class="issue-series">${esc(item.series)}</span> ` : ""}<span class="issue-num">#${esc(item.i)}</span></a></h3>
       ${summary ? `<p class="issue-summary">${esc(summary)}</p>` : ""}
       <div class="issue-meta">
-        ${showSeries ? `<span>${esc(item.d)}</span><span>${esc(item.v)}</span>` : `<span>${esc(item.d)}</span>`}
+        ${showSeries ? `<span>${esc(item.d)}</span><span>${esc(eraLabel(item.v))}</span>` : `<span>${esc(item.d)}</span>`}
         ${item.sy ? `<span>Story yr ${esc(item.sy)}</span>` : ""}
         ${writer ? `<span class="issue-writer">${esc(writer)}</span>` : ""}
         ${tags.map(t => `<span class="issue-tag">${esc(t)}</span>`).join("")}
@@ -1493,7 +1691,7 @@ function chooseCommandEntry(entry) {
 function renderExplore() {
   modalReturnPath = "/";
   applyBaseSEO({
-    title: "The Long Box — Marvel Comics Reading Order, 1961 to 2026",
+    title: "The Long Box — Comic Reading Guide & Comic Database",
     description: descHome(),
     path: "/",
   });
@@ -1508,9 +1706,9 @@ function renderExplore() {
 
   pageArea.innerHTML = `
     <section class="hero">
-      <p class="page-kicker">Earth-616 &middot; ${esc(MANIFEST.firstDate)}&ndash;${esc(MANIFEST.lastDate)} &middot; ${num(MANIFEST.issueCount)} issues</p>
+      <p class="page-kicker">Comic reading guide &middot; Marvel Earth-616 &middot; ${esc(MANIFEST.firstDate)}&ndash;${esc(MANIFEST.lastDate)}</p>
       <h1 class="hero-title">Every issue.<br><em>In the order it hit the stands.</em></h1>
-      <p class="hero-lede">A free reading order for Marvel's main continuity, from Fantastic Four #1 in 1961 to the newest issue in the archive. Find a series, jump to a year, or start at the beginning.</p>
+      <p class="hero-lede">A free comic reading guide and comic database, built on publication order. Start with the Marvel reading order &mdash; every Earth-616 issue from Fantastic Four #1 in 1961 to the newest issue in the archive &mdash; then browse by year, series, creator or character. New to comics? Start here. DC comics and more Marvel universes are coming.</p>
       <div class="hero-search" id="exploreHeroSearch">
         <svg class="hero-search-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="1.8"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         <label class="visually-hidden" for="exploreSearchInput">Find a series</label>
@@ -1548,13 +1746,13 @@ function renderExplore() {
 
     <section class="section" aria-labelledby="erasH">
       <h2 class="section-title" id="erasH"><span class="section-num">03</span> The eras</h2>
-      <p class="section-note">Issue counts by era. Each band opens that era in the full reading order.</p>
+      <p class="section-note">Five eras, from the Silver Age to the New Era. Each band opens that era in the full comic reading order.</p>
       <div class="era-list">
         ${MANIFEST.eras.map(e => {
           const pct = Math.max(2, Math.round((e.count / maxEra) * 100));
           return `<a class="era-row" href="/all?era=${encodeURIComponent(e.name)}" data-link>
             <span class="era-years">${esc(eraYear(e.from))}&ndash;${esc(eraYear(e.to))}</span>
-            <span class="era-name">${esc(e.name)}</span>
+            <span class="era-name">${esc(eraLabel(e.name))}</span>
             <span class="bar-track" aria-hidden="true"><i style="width:${pct}%"></i></span>
             <span class="era-count">${num(e.count)} issues</span>
           </a>`;
@@ -1565,7 +1763,7 @@ function renderExplore() {
     <section class="section" aria-labelledby="yearH">
       <h2 class="section-title" id="yearH"><span class="section-num">04</span> Browse by year</h2>
       <div class="year-grid">
-        ${years.map(y => `<a class="year-chip" href="/all?year=${y}" data-link><span>${y}</span><em>${num(yearCounts[y])}</em></a>`).join("")}
+        ${years.map(y => `<a class="year-chip" href="/all?year=${y}" data-link><span>${y}</span></a>`).join("")}
       </div>
     </section>
 
@@ -1642,7 +1840,7 @@ function renderExplore() {
         const it = m.item;
         html += `<a id="${id}" class="hero-result" role="option" aria-selected="false" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link>
           <span class="hero-result-kind">Issue</span>
-          <span class="hero-result-main"><span class="hero-result-series">${esc(it.series)} <b>#${esc(it.i)}</b></span><span class="hero-result-meta">${esc(it.d)} &middot; ${esc(it.v)}</span></span>
+          <span class="hero-result-main"><span class="hero-result-series">${esc(it.series)} <b>#${esc(it.i)}</b></span><span class="hero-result-meta">${esc(it.d)} &middot; ${esc(eraLabel(it.v))}</span></span>
         </a>`;
       } else {
         html += `<a id="${id}" class="hero-result-all" role="option" aria-selected="false" href="/all?q=${encodeURIComponent(m.q)}" data-link>
@@ -1677,8 +1875,8 @@ function renderExplore() {
 function renderBrowse() {
   modalReturnPath = "/browse";
   applyBaseSEO({
-    title: "All Series — Marvel Comics Reading Order | The Long Box",
-    description: `Every Marvel series in publication order on The Long Box: ${num(MANIFEST.seriesCount)} titles and ${num(MANIFEST.issueCount)} issues, ${MANIFEST.firstDate} to ${MANIFEST.lastDate}.`,
+    title: "All Series — Comic Database & Reading Guide | The Long Box",
+    description: `Browse every series in The Long Box comic database: ${num(MANIFEST.seriesCount)} titles and ${num(MANIFEST.issueCount)} comic book issues, ${MANIFEST.firstDate} to ${MANIFEST.lastDate}. A comic reading guide with the Marvel reading order at its core.`,
     path: "/browse",
     crumbs: [{ name: "All series", path: "/browse" }],
     schema: { "@type": "CollectionPage", name: "All Series", numberOfItems: MANIFEST.seriesCount },
@@ -1705,9 +1903,9 @@ function renderBrowse() {
 
   pageArea.innerHTML = `
     <header class="page-head">
-      <p class="page-kicker">Series index &middot; Earth-616</p>
+      <p class="page-kicker">Series index &middot; Comic database</p>
       <h1 class="page-title">All series</h1>
-      <p class="page-lede">${num(MANIFEST.seriesCount)} series, ${num(MANIFEST.issueCount)} issues, ${esc(MANIFEST.firstDate)} to ${esc(MANIFEST.lastDate)}. Open a series to read its issues in cover-date order.</p>
+      <p class="page-lede">${num(MANIFEST.seriesCount)} series and ${num(MANIFEST.issueCount)} comic book issues, ${esc(MANIFEST.firstDate)} to ${esc(MANIFEST.lastDate)}. Search the comic database by series name, sort by year or issue count, and open any series to read its issues in comic reading order.</p>
     </header>
     <div class="browse-controls">
       <label class="field browse-search"><span class="field-label">Filter series</span><input id="browseQ" class="field-input" type="search" autocomplete="off" placeholder="Part of a series name" value="${esc(state.q)}"></label>
@@ -1721,6 +1919,7 @@ function renderBrowse() {
     <div class="series-list" id="seriesList"></div>
     <div class="pager-host" id="browsePager"></div>`;
 
+  LBSelect.enhance(document.getElementById("browseSort"));
   const listEl = document.getElementById("seriesList");
   const countEl = document.getElementById("browseCount");
   const pagerEl = document.getElementById("browsePager");
@@ -1832,8 +2031,8 @@ function timelineStrip(issues, activeYear) {
 function renderAll(params, deep, token) {
   modalReturnPath = "/all";
   applyBaseSEO({
-    title: "Full Reading Order — Every Marvel Issue in Publication Order | The Long Box",
-    description: `All ${num(MANIFEST.issueCount)} Marvel Earth-616 issues in publication order, interleaved month by month from Fantastic Four #1 (1961) to ${MANIFEST.lastDate}.`,
+    title: "Full Reading Order — Comic Reading Guide | The Long Box",
+    description: `All ${num(MANIFEST.issueCount)} Marvel Earth-616 issues in comic reading order, month by month from Fantastic Four #1 (1961) to ${MANIFEST.lastDate}. Filter comic book issues by era, year, creator or importance.`,
     path: "/all",
     crumbs: [{ name: "Full reading order", path: "/all" }],
     schema: { "@type": "CollectionPage", name: "Full Reading Order", numberOfItems: MANIFEST.issueCount },
@@ -1848,9 +2047,9 @@ function renderAll(params, deep, token) {
     const state = readStateFromParams(params);
     pageArea.innerHTML = `
       <header class="page-head">
-        <p class="page-kicker">Cover-date order &middot; every series interleaved</p>
+        <p class="page-kicker">Comic reading order &middot; every series interleaved</p>
         <h1 class="page-title">The full reading order</h1>
-        <p class="page-lede">Every catalogued issue, sorted by the month it hit the stands. ${num(items.length)} issues across ${num(MANIFEST.seriesCount)} series.</p>
+        <p class="page-lede">Every catalogued issue, sorted by the month it hit the stands. ${num(items.length)} comic book issues across ${num(MANIFEST.seriesCount)} series, in one comic reading order.</p>
       </header>
       ${timelineStrip(items, state.year)}
       <p class="timeline-jump"><a class="text-link" href="/timeline" data-link>Open the year-by-year timeline &rarr;</a></p>
@@ -1876,7 +2075,7 @@ function renderSeries(name, modalIssue, params, token) {
   applyBaseSEO({
     path: "/series/" + meta.slug,
     title: `${meta.name} Reading Order (${meta.first.y}\u2013${meta.last.y}) | The Long Box`,
-    description: `Every issue of ${meta.name} in publication order: ${meta.count} issue${meta.count === 1 ? "" : "s"}, ${meta.first.y} to ${meta.last.y}. Part of The Long Box Marvel Earth-616 reading guide.`,
+    description: `Every issue of ${meta.name} in publication order: ${meta.count} issue${meta.count === 1 ? "" : "s"}, ${meta.first.y} to ${meta.last.y}. Part of The Long Box comic reading guide and Marvel reading order.`,
     crumbs: [{ name: "Series index", path: "/browse" }, { name: meta.name, path: "/series/" + meta.slug }],
     schema: { "@type": "CollectionPage", name: `${meta.name} \u2014 Reading Order`, numberOfItems: meta.count },
   });
@@ -1891,9 +2090,9 @@ function renderSeries(name, modalIssue, params, token) {
     const seriesPct = items.length ? Math.round((seriesRead / items.length) * 100) : 0;
     pageArea.innerHTML = `
       <header class="page-head">
-        <p class="page-kicker">${esc(eraList.join(" \u00b7 "))}</p>
+        <p class="page-kicker">${esc(eraList.map(eraLabel).join(" \u00b7 "))}</p>
         <h1 class="page-title">${esc(name)}</h1>
-        <p class="page-lede">${num(items.length)} issue${items.length === 1 ? "" : "s"}, ${esc(meta.first.d)} to ${esc(meta.last.d)}. Read in cover-date order, or filter the list below.</p>
+        <p class="page-lede">${num(items.length)} issue${items.length === 1 ? "" : "s"}, ${esc(meta.first.d)} to ${esc(meta.last.d)}. Read in comic reading order, or filter the list below by era, year, creator or importance.</p>
         <dl class="head-figures">
           <div><dt>Issues</dt><dd>${num(items.length)}</dd></div>
           <div><dt>First</dt><dd>#${esc(items[0].i)} &middot; ${esc(items[0].d)}</dd></div>
@@ -1929,7 +2128,7 @@ function renderNotFound() {
   modalReturnPath = "/";
   applyBaseSEO({
     title: "Page Not Found — The Long Box",
-    description: "That page is not in the archive. Browse every Marvel Earth-616 series and issue in publication order.",
+    description: "That page is not in the archive. Browse the comic database, follow the Marvel reading order, or find where to start with comics.",
     path: "/",
     noindex: true,
   });
@@ -1946,8 +2145,8 @@ function renderNotFound() {
 function renderAbout() {
   modalReturnPath = "/about";
   applyBaseSEO({
-    title: "About The Long Box — A Fan-Made Marvel Reading Guide",
-    description: "What The Long Box is, how the importance tiers and event tags work, the eras covered, and the plan for the archive. Fan-made and not affiliated with Marvel.",
+    title: "About The Long Box — Comic Reading Guide & Database",
+    description: "What The Long Box is: a fan-made comic reading guide and comic database. How the importance tiers, event tags and eras work, and what is coming next: DC comics and more Marvel universes.",
     path: "/about",
     crumbs: [{ name: "About", path: "/about" }],
     schema: { "@type": "AboutPage", name: "About The Long Box" },
@@ -1982,25 +2181,25 @@ function renderAbout() {
     <header class="page-head">
       <p class="page-kicker">About this project</p>
       <h1 class="page-title">About The Long Box</h1>
-      <p class="page-lede">A hand-curated Marvel Comics reading order guide, growing one era at a time.</p>
+      <p class="page-lede">A hand-curated comic reading guide and comic database, growing one era at a time. The Marvel reading order is the first collection; DC comics and more Marvel universes are coming.</p>
     </header>
 
     <section class="section prose">
       <h2 class="section-title"><span class="section-num">01</span> What is The Long Box?</h2>
-      <p>The Long Box is a complete, publication-order <strong>Marvel Comics reading guide</strong>. The goal is a single, unambiguous <strong>comic book reading order</strong> for the whole of Marvel's published history &mdash; not just one corner of it. Right now that means <strong>Earth-616</strong>, the primary continuity where nearly every classic Marvel story unfolds: from <em>Fantastic Four</em> #1 in November 1961 through 2026, every issue of every series is catalogued here, alongside its era, key issues, writers, and tags. Earth-616 is the starting point, not the ceiling.</p>
+      <p>The Long Box is a free <strong>comic reading guide</strong> and <strong>comic database</strong>. The goal is a single, clear <strong>comic reading order</strong> for every kind of comic, across many eras and types of comics. The first collection is the <strong>Marvel reading order</strong>: <strong>Earth-616</strong>, the primary continuity where nearly every classic Marvel story unfolds. From <em>Fantastic Four</em> #1 in November 1961 through 2026, every issue of every series is catalogued here, alongside its era, key issues, writers, and tags. Marvel's Earth-616 is one part of the guide, not the whole of it.</p>
     </section>
 
     <section class="section prose">
       <h2 class="section-title"><span class="section-num">02</span> Why this guide exists</h2>
-      <p>Marvel's shared universe is one of the great achievements of modern storytelling &mdash; and also one of the most intimidating to approach. Between crossovers, tie-ins, character debuts, and status-quo shifts, the natural question "where do I start?" often has no obvious answer. The Long Box exists to make that answer plain: read every issue in the order it was originally published, and let Marvel's <strong>publication order</strong> reveal the shared world as its readers first experienced it.</p>
-      <p>This site is a fan-made project. It exists to celebrate the writers, artists, and editors who built these universes, and to help readers navigate a <strong>comic book timeline</strong> without needing spreadsheets, forum threads, or half-broken wiki pages.</p>
+      <p>Marvel's shared universe is one of the great achievements of modern storytelling &mdash; and also one of the most intimidating to approach. Between crossovers, tie-ins, character debuts, and status-quo shifts, the natural question for anyone <strong>new to comics</strong> &mdash; "<strong>where to start with comics?</strong>" &mdash; often has no obvious answer. The Long Box exists to make that answer plain: read every issue in the order it was originally published, and let <strong>publication order</strong> reveal the shared world as its readers first experienced it. The same idea will carry into DC comics and other comic universes as they join the database.</p>
+      <p>This site is a fan-made project. It exists to celebrate the writers, artists, and editors who built these universes, and to help readers navigate a <strong>comic book timeline</strong> without needing spreadsheets, forum threads, or half-broken wiki pages. Search the comic database by year, creator or character, or follow the reading order from the beginning.</p>
     </section>
 
     <section class="section prose">
       <h2 class="section-title"><span class="section-num">03</span> How to use The Long Box</h2>
       <ul>
-        <li><strong>Browse by series.</strong> Every series currently catalogued has its own page with a full <strong>comic chronology</strong>, writer credits, and key-issue markers.</li>
-        <li><strong>Read in publication order.</strong> The <em>Full reading order</em> view interleaves every series month by month &mdash; the closest thing to reading Marvel the way its earliest fans did.</li>
+        <li><strong>Browse by series.</strong> Every series in the comic database has its own page with a full <strong>comic chronology</strong>, writer credits, and key-issue markers.</li>
+        <li><strong>Read in publication order.</strong> The <em>Full reading order</em> view interleaves every series month by month &mdash; the closest thing to reading Marvel the way its earliest fans did. You can also browse comic book issues by year, by creator or by character name through search.</li>
         <li><strong>Search universally.</strong> The search understands series names, issue numbers, years, eras, writers, keywords, and even partial phrases or shorthand. Try "Stan Lee", "x men 1963", "asm", or "doom".</li>
         <li><strong>Filter by importance and writer.</strong> Every issue is tagged Essential, Major, Recommended, Semi Optional, Optional, or Reference Only, and you can select several tiers or eras at once &mdash; so you can plan the reading path that fits your time.</li>
         <li><strong>Track your progress.</strong> Tap the marker on any issue to record it as read. Your progress lives in this browser and never leaves it.</li>
@@ -2029,7 +2228,7 @@ function renderAbout() {
       <ul>
         ${MANIFEST.eras.map(era => {
           const r = eraRange(era.name);
-          return `<li><strong>${esc(era.name)} (${esc(r.from)} &ndash; ${esc(r.to)}).</strong> ${ERA_NOTES[era.name] || ""} ${num(eraCount(era.name))} issues.</li>`;
+          return `<li><strong>${esc(eraLabel(era.name))} (${esc(r.from)} &ndash; ${esc(r.to)}).</strong> ${ERA_NOTES[era.name] || ""} ${num(eraCount(era.name))} issues.</li>`;
         }).join("")}
       </ul>
     </section>
@@ -2041,7 +2240,7 @@ function renderAbout() {
 
     <section class="section prose">
       <h2 class="section-title"><span class="section-num">08</span> A note on scope</h2>
-      <p>The Long Box is being built one era at a time, in order, rather than all at once &mdash; depth and accuracy first, breadth after. Earth-616 now runs from the Silver Age through the Modern Age, and the newest volume is still being filled in issue by issue. The plan from here runs outward: the <strong>Ultimate Universe</strong>, <strong>What If</strong> and other alternate realities, and eventually &mdash; further down the road &mdash; other publishers and comic universes beyond Marvel. Earth-616 is where this guide starts, not where the idea of it ends.</p>
+      <p>The Long Box is being built with depth and accuracy first, breadth after. The Marvel reading order covers five eras from the Silver Age to the New Era, and the newest volume is still being filled in issue by issue. The plan from here runs outward: more Marvel universes such as the <strong>Ultimate Universe</strong> and <strong>What If</strong>, and &mdash; further down the road &mdash; <strong>DC comics</strong> and other publishers and comic universes. There are many eras and types of comics to cover, and the Marvel Earth-616 reading order is where this comic reading guide starts, not where the idea of it ends.</p>
       <p>This site is not affiliated with Marvel Entertainment or any publisher. All character names, series titles, and trademarks belong to their respective owners. The Long Box is a fan-made educational and archival resource created out of love for comics.</p>
     </section>
   `;
@@ -2051,11 +2250,11 @@ function renderAbout() {
 function renderStart(token) {
   modalReturnPath = "/start";
   applyBaseSEO({
-    title: "Where to Start — Marvel Reading Order for New Readers | The Long Box",
-    description: "Six guided entry points into the Marvel Earth-616 reading order: the 1961 beginning, 1975, the big events, a modern number one, a short run and the newest issues.",
+    title: "Where to Start with Comics — New to Comics? | The Long Box",
+    description: "New to comics? Six guided entry points into the Marvel reading order: the 1961 beginning, 1975, the big events, a modern number one, a short run and the newest issues. A comic reading guide for new readers.",
     path: "/start",
     crumbs: [{ name: "Where to start", path: "/start" }],
-    schema: { "@type": "WebPage", name: "Where to Start — Marvel Reading Order for New Readers" },
+    schema: { "@type": "WebPage", name: "Where to Start with Comics — New to Comics?" },
   });
   skeletonSimplePage("Where to start", "Pick an entry point", "Loading the archive to find real issues to start from.", 6);
   return loadAllIssues().then(items => {
@@ -2067,7 +2266,7 @@ function renderStart(token) {
     const tagHas = (item, tag) => !!item && tagList(item.tags).includes(tag);
     const link = (item) => `<a class="stop-link" href="/all/${slugify(item.series)}/${encodeURIComponent(item.i)}" data-link>
       <span class="stop-link-name">${esc(item.series)} <b>#${esc(item.i)}</b></span>
-      <span class="stop-link-meta">${esc(item.d)} &middot; ${esc(item.v)}</span>
+      <span class="stop-link-meta">${esc(item.d)} &middot; ${esc(eraLabel(item.v))}</span>
     </a>`;
     const stops = [];
 
@@ -2154,7 +2353,7 @@ function renderStart(token) {
       <header class="page-head">
         <p class="page-kicker">Where to start</p>
         <h1 class="page-title">Six ways in</h1>
-        <p class="page-lede">The archive is ${num(MANIFEST.issueCount)} issues deep. Pick one of these entry points and read forward; the full order is always one click away.</p>
+        <p class="page-lede">New to comics or returning after a break? The comic database is ${num(MANIFEST.issueCount)} issues deep. Pick one of these entry points into the Marvel reading order and read forward; the full comic reading order is always one click away.</p>
       </header>
       <div class="stops">
         ${stops.map((stop, i) => `
@@ -2176,8 +2375,8 @@ function renderStart(token) {
 function renderPaths(token) {
   modalReturnPath = "/paths";
   applyBaseSEO({
-    title: "Reading Paths — Guided Marvel Reading Orders | The Long Box",
-    description: "Five short guided reading paths through the Marvel archive, from the 1961 starter path to the biggest events. Add a whole path to a shareable list.",
+    title: "Reading Paths — Guided Comic Reading Orders | The Long Box",
+    description: "Five short guided comic reading paths through the Marvel archive, from the 1961 starter path to the biggest events. Add a whole path to a shareable list.",
     path: "/paths",
     crumbs: [{ name: "Reading paths", path: "/paths" }],
     schema: { "@type": "CollectionPage", name: "Reading Paths", numberOfItems: 5 },
@@ -2253,7 +2452,7 @@ function renderPaths(token) {
       <header class="page-head">
         <p class="page-kicker">Reading paths</p>
         <h1 class="page-title">Guided paths</h1>
-        <p class="page-lede">Five short routes through real issues. Add a whole path to a list in one click, then share it.</p>
+        <p class="page-lede">Five short routes through real issues in the comic reading order. Add a whole path to a list in one click, then share it.</p>
       </header>
       ${definitions.map(path => {
         const steps = path.steps.filter(Boolean);
@@ -2286,8 +2485,8 @@ function renderPaths(token) {
 function renderStats(token) {
   modalReturnPath = "/stats";
   applyBaseSEO({
-    title: "Archive Statistics — The Long Box",
-    description: `Issue counts, cover-date span, issues per decade and year, top writers and top series in The Long Box archive of ${num(MANIFEST.issueCount)} Marvel issues.`,
+    title: "Archive Statistics — The Long Box Comic Database",
+    description: `Issue counts, cover-date span, issues per decade and year, top writers and top series in The Long Box comic database of ${num(MANIFEST.issueCount)} Marvel issues.`,
     path: "/stats",
     crumbs: [{ name: "Archive statistics", path: "/stats" }],
     schema: { "@type": "WebPage", name: "Archive Statistics — The Long Box" },
@@ -2334,7 +2533,7 @@ function renderStats(token) {
       <header class="page-head">
         <p class="page-kicker">Statistics</p>
         <h1 class="page-title">Where you are</h1>
-        <p class="page-lede">Every number below comes from the archive files themselves, counted when this page loads. No estimates.</p>
+        <p class="page-lede">Every number below comes from the comic database files themselves, counted when this page loads. No estimates.</p>
       </header>
       <dl class="stat-grid">
         <div class="stat-cell"><dt>Issues</dt><dd>${num(items.length)}</dd><dd class="stat-sub">in reading order</dd></div>
@@ -2386,8 +2585,8 @@ function renderStats(token) {
 function renderTimeline(token) {
   modalReturnPath = "/timeline";
   applyBaseSEO({
-    title: "Timeline by Year — Marvel Comics 1961 to 2026 | The Long Box",
-    description: "Every cover year of the Marvel Earth-616 archive with its issue count and biggest series. Pick a year to open it in the full reading order.",
+    title: "Comic Timeline by Year — 1961 to 2026 | The Long Box",
+    description: "Every cover year in the comic database, with its issue count and biggest series. Pick a year to open it in the Marvel reading order, or browse comic book issues by year.",
     path: "/timeline",
     crumbs: [{ name: "Timeline by year", path: "/timeline" }],
     schema: { "@type": "CollectionPage", name: "Timeline by Year" },
@@ -2409,7 +2608,7 @@ function renderTimeline(token) {
       <header class="page-head">
         <p class="page-kicker">Cover-date timeline</p>
         <h1 class="page-title">Year by year</h1>
-        <p class="page-lede">${years.length} cover years, ${num(items.length)} issues. Each block names the series with the most issues that year; open a year to filter the reading order.</p>
+        <p class="page-lede">${years.length} cover years, ${num(items.length)} issues. Each block names the series with the most issues that year; open a year to filter the comic reading order.</p>
       </header>
       <div class="timeline-years">
         ${years.map(([year, entry]) => {
@@ -2463,8 +2662,8 @@ function creatorIndex(items) {
 function renderCreators(token) {
   modalReturnPath = "/creators";
   applyBaseSEO({
-    title: "Comic Writers — Every Credited Writer | The Long Box",
-    description: `All ${num(LB_META ? LB_META.writerCount : 0)} writers credited in The Long Box archive, with issue counts and a page for each writer.`,
+    title: "Comic Writers — Browse by Creator | The Long Box",
+    description: `All ${num(LB_META ? LB_META.writerCount : 0)} writers credited in The Long Box comic database, with issue counts and a page for each creator. Browse comic book issues by creator and follow their Marvel reading order.`,
     path: "/creators",
     crumbs: [{ name: "Writers", path: "/creators" }],
     schema: { "@type": "CollectionPage", name: "Comic Writers — Every Credited Writer" },
@@ -2476,11 +2675,11 @@ function renderCreators(token) {
     const { list } = creatorIndex(items);
     // Keep descriptions identical to tools/build-routes.mjs.
     applyBaseSEO({
-      title: "Comic Writers — Every Credited Writer | The Long Box",
-      description: `All ${num(list.length)} writers credited in The Long Box archive, with issue counts and a page for each writer.`,
+      title: "Comic Writers — Browse by Creator | The Long Box",
+      description: `All ${num(list.length)} writers credited in The Long Box comic database, with issue counts and a page for each creator. Browse comic book issues by creator and follow their Marvel reading order.`,
       path: "/creators",
       crumbs: [{ name: "Writers", path: "/creators" }],
-      schema: { "@type": "CollectionPage", name: "Comic Writers — Every Credited Writer", numberOfItems: list.length },
+      schema: { "@type": "CollectionPage", name: "Comic Writers — Browse by Creator", numberOfItems: list.length },
     });
     const sorted = list.slice().sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name));
     const params = new URLSearchParams(window.location.search);
@@ -2488,9 +2687,9 @@ function renderCreators(token) {
 
     pageArea.innerHTML = `
       <header class="page-head">
-        <p class="page-kicker">Creators &middot; writers</p>
+        <p class="page-kicker">Creators &middot; comic database</p>
         <h1 class="page-title">Every credited writer</h1>
-        <p class="page-lede">${num(list.length)} writers, split from the writer field on ${num(items.length)} issues. Co-writer credits are counted for each name.</p>
+        <p class="page-lede">${num(list.length)} writers, split from the writer field on ${num(items.length)} issues. Browse the comic database by creator; co-writer credits are counted for each name.</p>
       </header>
       <div class="directory-bar">
         <label class="field" for="creatorFilter"><span class="field-label">Filter writers</span>
@@ -2580,7 +2779,7 @@ function renderCreator(slug, token) {
     const filterHref = "/all?writer=" + encodeURIComponent(entry.name);
     applyBaseSEO({
       title: `${entry.name} — Comics Credited to ${entry.name} | The Long Box`,
-      description: `${entry.name} is credited on ${count} issue${count === 1 ? "" : "s"} in The Long Box Marvel Earth-616 reading order. See every issue, grouped by series.`,
+      description: `${entry.name} is credited on ${count} issue${count === 1 ? "" : "s"} in The Long Box comic database and Marvel reading order. See every issue, grouped by series.`,
       path: "/creator/" + entry.slug,
       crumbs: [{ name: "Writers", path: "/creators" }, { name: entry.name, path: "/creator/" + entry.slug }],
       schema: { "@type": "CollectionPage", name: `${entry.name} — Credited Issues`, numberOfItems: count },
@@ -2696,7 +2895,7 @@ function renderEvents(token) {
   modalReturnPath = "/events";
   applyBaseSEO({
     title: "Event Guides — Marvel Crossover Reading Orders | The Long Box",
-    description: `Reading guides for ${LB_META ? LB_META.eventCount : 0} Marvel crossover events, built from the issue tags: main event series and tie-ins in cover-date order.`,
+    description: `Reading guides for ${LB_META ? LB_META.eventCount : 0} Marvel crossover events, built from the issue tags: main event series and tie-ins in cover-date order. Part of The Long Box comic reading guide.`,
     path: "/events",
     crumbs: [{ name: "Event guides", path: "/events" }],
     schema: { "@type": "CollectionPage", name: "Event Guides — Marvel Crossover Reading Orders" },
@@ -2708,16 +2907,16 @@ function renderEvents(token) {
     const { list } = eventIndex(items);
     applyBaseSEO({
       title: "Event Guides — Marvel Crossover Reading Orders | The Long Box",
-      description: `Reading guides for ${list.length} Marvel crossover events, built from the issue tags: main event series and tie-ins in cover-date order.`,
+      description: `Reading guides for ${list.length} Marvel crossover events, built from the issue tags: main event series and tie-ins in cover-date order. Part of The Long Box comic reading guide.`,
       path: "/events",
       crumbs: [{ name: "Event guides", path: "/events" }],
       schema: { "@type": "CollectionPage", name: "Event Guides — Marvel Crossover Reading Orders", numberOfItems: list.length },
     });
     pageArea.innerHTML = `
       <header class="page-head">
-        <p class="page-kicker">Events &middot; ${num(list.length)} names</p>
+        <p class="page-kicker">Events &middot; Marvel reading order</p>
         <h1 class="page-title">Event guides</h1>
-        <p class="page-lede">Every event name that exists in the issue tags, with its issue count and year span. Open one to see the main series and the tie-ins.</p>
+        <p class="page-lede">Every event name in the issue tags, with its issue count and year span. Open one to see the main series and the tie-ins in comic reading order.</p>
       </header>
       <h2 class="visually-hidden">Events</h2>
       <div class="event-list">
@@ -2750,7 +2949,7 @@ function renderEvent(slug, token) {
     const seriesCount = new Set(entry.items.map(it => it.series)).size;
     applyBaseSEO({
       title: `${entry.name} Reading Order — Event Guide | The Long Box`,
-      description: `${entry.name} reading order: ${count} issue${count === 1 ? "" : "s"} across ${seriesCount} series, ${first.y}\u2013${last.y}. Main event series and tie-ins in cover-date order.`,
+      description: `${entry.name} reading order: ${count} issue${count === 1 ? "" : "s"} across ${seriesCount} series, ${first.y}\u2013${last.y}. Main event series and tie-ins in cover-date order, part of The Long Box comic reading guide.`,
       path: "/event/" + entry.slug,
       crumbs: [{ name: "Event guides", path: "/events" }, { name: entry.name, path: "/event/" + entry.slug }],
       schema: { "@type": "CollectionPage", name: `${entry.name} — Event Guide`, numberOfItems: count },
@@ -2800,8 +2999,8 @@ function renderEvent(slug, token) {
 function renderLists() {
   modalReturnPath = "/lists";
   applyBaseSEO({
-    title: "My lists — The Long Box",
-    description: "Build a named reading list from any issues in The Long Box, share it as a link, and open it on another device.",
+    title: "My List — Comic Reading Lists | The Long Box",
+    description: "Build a named comic reading list from any issues in The Long Box comic database, share it as a link, and open it on another device.",
     path: "/lists",
     noindex: true,
   });
@@ -2810,8 +3009,8 @@ function renderLists() {
   pageArea.innerHTML = `
     <header class="page-head">
       <p class="page-kicker">Reading lists</p>
-      <h1 class="page-title">My lists</h1>
-      <p class="page-lede">Lists live in this browser. A share link carries the whole list, so another device can rebuild it without an account.</p>
+      <h1 class="page-title">My List</h1>
+      <p class="page-lede">Lists live in this browser. A share link carries the whole list, so another device can rebuild it without an account. Use My List to plan your comic reading order.</p>
     </header>
     <form class="list-create" id="listCreateForm">
       <label class="visually-hidden" for="listCreateName">New list name</label>
@@ -2842,7 +3041,7 @@ function renderList(id) {
   modalReturnPath = "/lists";
   applyBaseSEO({
     title: "Reading list — The Long Box",
-    description: "A shared reading list from The Long Box, rebuilt from the link itself.",
+    description: "A shared comic reading list from The Long Box, rebuilt from the link itself.",
     path: "/list/" + encodeURIComponent(id),
     noindex: true,
   });
