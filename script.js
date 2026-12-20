@@ -330,6 +330,9 @@ function setIssueRead(series, issue, val) {
   }
   saveReadStore(store);
   refreshProgressUI();
+  if (typeof showToast === "function") {
+    showToast(val ? "Marked as read. Added to \u201cAlready Read\u201d." : "Marked as unread. Removed from \u201cAlready Read\u201d.");
+  }
 }
 function lastReadIssue() {
   const store = loadReadStore();
@@ -419,7 +422,8 @@ function miniCoverHTML(name, opts) {
   const tag = opts.tag || (opts.issue != null ? "Issue" : "Series");
   const footL = issue || (year ? String(year) : "Archive");
   const footR = opts.era || (meta.count ? num(meta.count) + " issues" : "The Long Box");
-  return `<span class="mini-cover ${coverPalette(name)}" aria-hidden="true">
+  const tone = opts.tone != null ? "cv-" + (((Number(opts.tone) % 6) + 6) % 6) : coverPalette(name);
+  return `<span class="mini-cover ${tone}" aria-hidden="true">
     <span class="mini-cover-top"><span class="mini-cover-pub">616</span><span class="mini-cover-tag">${esc(tag)}</span></span>
     <span class="mini-cover-art"><span class="mini-cover-initial">${esc(coverInitial(name))}</span><span class="mini-cover-dot"></span></span>
     <span class="mini-cover-name">${esc(name)}</span>
@@ -972,6 +976,25 @@ function decodeListPayload(str) {
 }
 function shareUrlForList(list) {
   return window.location.origin + "/list/" + encodeURIComponent(list.id) + "#l=" + encodeListPayload(list);
+}
+// Automatic read-history list. It is built from the read tracker itself, so
+// old marks in archive616_read_v2 show up at once and saved lists stay apart.
+const AUTO_READ_LIST_ID = "already-read";
+const AUTO_READ_LIST_NAME = "Already Read";
+function autoReadItems() {
+  const read = getRead();
+  const items = [];
+  Object.keys(read).forEach(key => {
+    if (!read[key]) return;
+    const at = key.lastIndexOf("#");
+    if (at <= 0) return;
+    items.push({ series: key.slice(0, at), i: key.slice(at + 1) });
+  });
+  return items.reverse();
+}
+function autoReadList() {
+  const items = autoReadItems();
+  return items.length ? { id: AUTO_READ_LIST_ID, name: AUTO_READ_LIST_NAME, auto: true, items } : null;
 }
 
 // ---------- Toast ----------
@@ -2130,6 +2153,34 @@ function renderExplore() {
     { href: "/events", name: "Event guides", meta: `${eventsCount} crossovers and tie-ins` },
     { href: "/timeline", name: "Timeline by year", meta: "Every cover year, counted" },
   ];
+  const topSeries = MANIFEST.series.slice().sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 6);
+  const startPicks = [
+    { series: "Fantastic Four", issue: "1", note: "The first issue in the archive opens the shared universe.", meta: "Nov 1961" },
+    { series: "Amazing Fantasy", issue: "15", note: "Spider-Man's first appearance.", meta: "Aug 1962" },
+    { series: "Avengers", issue: "1", note: "Earth's mightiest heroes form in one issue.", meta: "Sep 1963" },
+    { series: "X-Men", issue: "1", note: "The first class enters the field.", meta: "Sep 1963" },
+    { series: "Daredevil", issue: "1", note: "The man without fear starts his own title.", meta: "Apr 1964" },
+    { series: "Giant-Size X-Men", issue: "1", note: "The 1975 special that launches the new X-Men team.", meta: "1975" },
+  ].filter(p => SERIES_META[p.series]);
+  const modernPicks = MANIFEST.series
+    .filter(s => s.first && s.first.y >= 1991 && s.first.y < 2016)
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, 5);
+  const decadeRows = [1960, 1970, 1980, 1990, 2000, 2010, 2020].map(d => ({
+    d,
+    picks: MANIFEST.series
+      .filter(s => s.first && s.first.y >= d && s.first.y < d + 10)
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      .slice(0, 5),
+  }));
+  const shelfCardHTML = (opts) => `<a class="shelf-card tilt-card" href="${opts.href}" data-link style="--i:${opts.i || 0}">
+    <span class="shelf-card-art" aria-hidden="true">${opts.cover}</span>
+    <span class="shelf-card-body">
+      <span class="shelf-card-name">${esc(opts.name)}</span>
+      <span class="shelf-card-meta">${opts.meta}</span>
+      ${opts.note ? `<span class="shelf-card-note">${esc(opts.note)}</span>` : ""}
+    </span>
+  </a>`;
 
   pageArea.innerHTML = `
     <section class="hero">
@@ -2171,8 +2222,41 @@ function renderExplore() {
       </div>
     </section>
 
+    <section class="section" aria-labelledby="startShelfH">
+      <h2 class="section-title" id="startShelfH"><span class="section-num">02</span> Start here</h2>
+      <p class="section-note">Six first issues that open a door into the universe. Pick one cover, open the issue, and read forward at your own pace.</p>
+      <div class="shelf-grid shelf-grid--six">
+        ${startPicks.map((p, i) => {
+          const m = SERIES_META[p.series];
+          return shelfCardHTML({
+            href: buildPath("series", { seriesName: p.series, issue: p.issue }),
+            name: `${p.series} #${p.issue}`,
+            meta: `${esc(p.meta)} &middot; ${num(m.count)} issue${m.count === 1 ? "" : "s"}`,
+            note: p.note,
+            cover: miniCoverHTML(p.series, { issue: p.issue, year: m.first.y, tag: "Issue", tone: [3, 4, 0, 1, 2, 5][i % 6] }),
+            i,
+          });
+        }).join("")}
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="popularH">
+      <h2 class="section-title" id="popularH"><span class="section-num">03</span> Popular series</h2>
+      <p class="section-note">The six biggest series in the archive by issue count. Open a cover to see the full run, from its first issue to its last.</p>
+      <div class="popular-grid">
+        ${topSeries.map((s, i) => shelfCardHTML({
+          href: "/series/" + s.slug,
+          name: s.name,
+          meta: `${num(s.count)} issues &middot; ${esc(s.first.y)}&ndash;${esc(s.last.y)}`,
+          cover: miniCoverHTML(s.name, { year: s.first.y, tag: "Series", tone: [1, 5, 3, 0, 2, 4][i % 6] }),
+          i,
+        })).join("")}
+      </div>
+      <p class="section-foot"><a class="text-link" href="/browse" data-link>Browse all ${num(MANIFEST.seriesCount)} series &rarr;</a></p>
+    </section>
+
     <section class="section" aria-labelledby="seriesH">
-      <h2 class="section-title" id="seriesH"><span class="section-num">02</span> Start a series</h2>
+      <h2 class="section-title" id="seriesH"><span class="section-num">04</span> Start a series</h2>
       <div class="card-grid">
         ${FLAGSHIP.map(name => {
           const m = SERIES_META[name];
@@ -2185,8 +2269,53 @@ function renderExplore() {
       <p class="section-foot"><a class="text-link" href="/browse" data-link>All ${num(MANIFEST.seriesCount)} series &rarr;</a></p>
     </section>
 
+    <section class="section" aria-labelledby="modernH">
+      <h2 class="section-title" id="modernH"><span class="section-num">05</span> Modern Age picks</h2>
+      <p class="section-note">Long runs that began between 1991 and 2016, when the Modern Age line took shape. Each cover opens a full series to follow.</p>
+      <div class="shelf-grid shelf-grid--five">
+        ${modernPicks.map((s, i) => shelfCardHTML({
+          href: "/series/" + s.slug,
+          name: s.name,
+          meta: `${num(s.count)} issues &middot; started ${esc(s.first.y)}`,
+          cover: miniCoverHTML(s.name, { year: s.first.y, tag: "Series", tone: (i + 2) % 6 }),
+          i,
+        })).join("")}
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="latestH">
+      <h2 class="section-title" id="latestH"><span class="section-num">06</span> Latest additions</h2>
+      <p class="section-note">The newest cover dates in the archive, loaded from the issue files.</p>
+      <div class="popular-grid latest-grid" id="latestShelf" aria-busy="true">
+        ${Array.from({ length: 6 }, () => `<div class="sk-card" aria-hidden="true"><span class="sk-block"></span><span class="sk-block"></span></div>`).join("")}
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="decadeSeriesH">
+      <h2 class="section-title" id="decadeSeriesH"><span class="section-num">07</span> Biggest series by decade</h2>
+      <p class="section-note">The five biggest series that began in each decade, from the 1960s to the 2020s.</p>
+      <div class="decade-shelves">
+        ${decadeRows.map(({ d, picks }, ri) => `
+          <div class="decade-shelf-row">
+            <div class="decade-shelf-head">
+              <h3 class="decade-shelf-title">${d}s</h3>
+              <span class="decade-shelf-meta">${picks.length} series${d === 2020 ? " so far" : ""}</span>
+            </div>
+            <div class="decade-shelf-covers">
+              ${picks.map((s, i) => shelfCardHTML({
+                href: "/series/" + s.slug,
+                name: s.name,
+                meta: `${num(s.count)} issues &middot; ${esc(s.first.y)}&ndash;${esc(s.last.y)}`,
+                cover: miniCoverHTML(s.name, { year: s.first.y, tag: "Series", tone: (i + ri + 1) % 6 }),
+                i,
+              })).join("")}
+            </div>
+          </div>`).join("")}
+      </div>
+    </section>
+
     <section class="section" aria-labelledby="erasH">
-      <h2 class="section-title" id="erasH"><span class="section-num">03</span> The eras</h2>
+      <h2 class="section-title" id="erasH"><span class="section-num">08</span> The eras</h2>
       <p class="section-note">Five eras, from the Silver Age to the New Era. Each band opens that era in the full comic reading order.</p>
       <div class="era-list">
         ${MANIFEST.eras.map(e => {
@@ -2202,15 +2331,26 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="yearH">
-      <h2 class="section-title" id="yearH"><span class="section-num">04</span> Browse by year</h2>
+      <h2 class="section-title" id="yearH"><span class="section-num">09</span> Browse by year</h2>
       <div class="year-grid year-grid--desktop">
         ${years.map(y => `<a class="year-chip" href="/all?year=${y}" data-link><span>${y}</span></a>`).join("")}
       </div>
       <div class="decade-filter" id="decadeFilter">${decadeHTML}</div>
     </section>
 
+    <section class="section" aria-labelledby="guidesH">
+      <h2 class="section-title" id="guidesH"><span class="section-num">10</span> Big guides</h2>
+      <nav class="guide-strip" aria-label="Big guides">
+        <a href="/start" data-link>Start here <span aria-hidden="true">&rarr;</span></a>
+        <a href="/creators" data-link>Creators <span aria-hidden="true">&rarr;</span></a>
+        <a href="/events" data-link>Events <span aria-hidden="true">&rarr;</span></a>
+        <a href="/all" data-link>Reading order <span aria-hidden="true">&rarr;</span></a>
+        <span class="guide-strip-item is-soon">Top 100 <em>Soon</em></span>
+      </nav>
+    </section>
+
     <section class="section" aria-labelledby="quickH">
-      <h2 class="section-title" id="quickH"><span class="section-num">05</span> More from the archive</h2>
+      <h2 class="section-title" id="quickH"><span class="section-num">11</span> More from the archive</h2>
       <div class="quick-links">
         <a class="quick-link" href="/all" data-link>Full reading order</a>
         <a class="quick-link" href="/all?imp=Essential" data-link>Essentials only</a>
@@ -2226,6 +2366,38 @@ function renderExplore() {
 
   const homeRandom = document.getElementById("homeRandomBtn");
   if (homeRandom) homeRandom.addEventListener("click", openRandomIssue);
+
+  // Latest additions: one extra issue file, loaded after the page is idle.
+  const latestHost = document.getElementById("latestShelf");
+  if (latestHost) {
+    const loadLatest = () => {
+      if (!document.getElementById("latestShelf")) return;
+      LongBoxData.getIssues(2025, 2030).then(list => {
+        const host = document.getElementById("latestShelf");
+        if (!host) return;
+        const seen = new Set();
+        const picks = list.slice().sort((a, b) => dateKey(b) - dateKey(a)).filter(it => {
+          if (!SERIES_META[it.series] || seen.has(it.series)) return false;
+          seen.add(it.series);
+          return true;
+        }).slice(0, 6);
+        if (!picks.length) { const sec = host.closest(".section"); if (sec) sec.remove(); return; }
+        host.innerHTML = picks.map((it, i) => shelfCardHTML({
+          href: buildPath("series", { seriesName: it.series, issue: it.i }),
+          name: `${it.series} #${it.i}`,
+          meta: esc(it.d),
+          cover: miniCoverHTML(it.series, { issue: it.i, year: it.y, tag: "Issue", tone: i % 6 }),
+          i,
+        })).join("");
+        host.removeAttribute("aria-busy");
+      }).catch(() => {
+        const sec = latestHost.closest(".section");
+        if (sec) sec.remove();
+      });
+    };
+    if (window.requestIdleCallback) requestIdleCallback(loadLatest, { timeout: 900 });
+    else setTimeout(loadLatest, 80);
+  }
 
   // Phone-only decade chips: one decade opens at a time.
   const decadeFilter = document.getElementById("decadeFilter");
@@ -3627,11 +3799,12 @@ function renderLists() {
   });
   pageArea.removeAttribute("aria-busy");
   const lists = getLists();
+  const autoList = autoReadList();
   pageArea.innerHTML = `
     <header class="page-head">
       <p class="page-kicker">Reading lists</p>
       <h1 class="page-title">My List</h1>
-      <p class="page-lede">Plan your comic reading in one place. Make a list, add issues as you go, and share it with a link that opens on any device. No account needed.</p>
+      <p class="page-lede">Plan your comic reading in one place. Make a list, add issues as you go, and share it with a link that opens on any device. Issues you mark as read collect in Already Read. No account needed.</p>
     </header>
     <form class="list-create" id="listCreateForm">
       <label class="visually-hidden" for="listCreateName">New list name</label>
@@ -3639,11 +3812,15 @@ function renderLists() {
       <button class="btn btn-primary" type="submit">Create list</button>
     </form>
     <div class="lists-index">
+      ${autoList ? `<div class="list-row list-row--auto">
+        <a class="list-row-name" href="/list/${AUTO_READ_LIST_ID}" data-link>${AUTO_READ_LIST_NAME} <span class="list-auto-badge">Auto</span></a>
+        <span class="list-row-meta">${autoList.items.length} issue${autoList.items.length === 1 ? "" : "s"} &middot; read history</span>
+      </div>` : ""}
       ${lists.length ? lists.map(list => `
         <div class="list-row">
           <a class="list-row-name" href="/list/${encodeURIComponent(list.id)}" data-link>${esc(list.name)}</a>
           <span class="list-row-meta">${list.items.length} issue${list.items.length === 1 ? "" : "s"}</span>
-        </div>`).join("") : `<p class="empty-msg">No lists yet. Create one, then add issues from any row, the issue dialog, or a series page.</p>`}
+        </div>`).join("") : autoList ? "" : `<p class="empty-msg">No lists yet. Create one, then add issues from any row, the issue dialog, or a series page. Issues you mark as read will show up here in Already Read.</p>`}
     </div>
   `;
   document.getElementById("listCreateForm").addEventListener("submit", (e) => {
@@ -3660,17 +3837,18 @@ function renderLists() {
 // ---------- Views: one list (local or rebuilt from a share link) ----------
 function renderList(id) {
   modalReturnPath = "/lists";
+  const isAuto = id === AUTO_READ_LIST_ID;
   applyBaseSEO({
-    title: "Reading list — The Long Box",
-    description: "A shared comic reading list from The Long Box, rebuilt from the link itself.",
+    title: isAuto ? "Already Read — The Long Box" : "Reading list — The Long Box",
+    description: isAuto ? "Issues marked as read in this browser, kept as an automatic read history on The Long Box." : "A shared comic reading list from The Long Box, rebuilt from the link itself.",
     path: "/list/" + encodeURIComponent(id),
     noindex: true,
   });
   pageArea.removeAttribute("aria-busy");
-  let list = listById(id);
+  let list = isAuto ? { id: AUTO_READ_LIST_ID, name: AUTO_READ_LIST_NAME, auto: true, items: autoReadItems() } : listById(id);
   let rebuilt = false;
   const hash = window.location.hash || "";
-  if (hash.indexOf("#l=") === 0) {
+  if (!isAuto && hash.indexOf("#l=") === 0) {
     const payload = decodeListPayload(hash.slice(3));
     if (!list && payload) {
       const store = listsStore();
@@ -3689,20 +3867,26 @@ function renderList(id) {
       </header>`;
     return;
   }
-  const shareHref = shareUrlForList(list);
+  const shareHref = list.auto ? "" : shareUrlForList(list);
+  const listLede = list.auto
+    ? (list.items.length
+      ? `${list.items.length} issue${list.items.length === 1 ? "" : "s"} in your read history. Mark an issue as unread to take it out of this list.`
+      : "No issues marked as read yet. Open any issue and choose Mark as read to add it here.")
+    : `${list.items.length} issue${list.items.length === 1 ? "" : "s"} in this list, saved in this browser. Copy the share link below to open the same list on another device.`;
   pageArea.innerHTML = `
     <header class="page-head">
-      <p class="page-kicker">Reading list</p>
+      <p class="page-kicker">${list.auto ? "Read history" : "Reading list"}</p>
       <h1 class="page-title">${esc(list.name)}</h1>
-      <p class="page-lede">${list.items.length} issue${list.items.length === 1 ? "" : "s"} in this list, saved in this browser. Copy the share link below to open the same list on another device.</p>
+      <p class="page-lede">${listLede}</p>
       ${rebuilt ? `<p class="list-rebuilt">Rebuilt from the shared link and saved to this browser.</p>` : ""}
+      ${list.auto ? `<p class="list-auto-note">This list fills itself when you mark an issue as read. It disappears from My List when it is empty.</p>` : ""}
     </header>
-    <div class="share-box">
+    ${list.auto ? "" : `<div class="share-box">
       <label class="visually-hidden" for="shareInput">Share link</label>
       <input id="shareInput" class="field-input" type="text" readonly value="${esc(shareHref)}">
       <button class="btn btn-primary" id="copyShareBtn" type="button">Copy link</button>
       <span class="share-status" id="shareStatus" role="status"></span>
-    </div>
+    </div>`}
     <h2 class="visually-hidden">Issues in this list</h2>
     <div class="list-items">
       ${list.items.length ? list.items.map((it, idx) => `
@@ -3711,11 +3895,12 @@ function renderList(id) {
             <span class="list-item-name">${esc(it.series)} <b>#${esc(it.i)}</b></span>
             <span class="list-item-meta">Open issue</span>
           </a>
-          <button class="list-remove" type="button" data-idx="${idx}" aria-label="Remove ${esc(it.series)} #${esc(it.i)} from the list">Remove</button>
-        </div>`).join("") : `<p class="empty-msg">This list is empty. Add issues from any issue row, the issue dialog, or a series page.</p>`}
+          <button class="list-remove" type="button" data-idx="${idx}" aria-label="${list.auto ? `Mark ${esc(it.series)} #${esc(it.i)} as unread` : `Remove ${esc(it.series)} #${esc(it.i)} from the list`}">${list.auto ? "Mark unread" : "Remove"}</button>
+        </div>`).join("") : `<p class="empty-msg">${list.auto ? "No issues marked as read yet. Mark an issue as read and it will appear here." : "This list is empty. Add issues from any issue row, the issue dialog, or a series page."}</p>`}
     </div>
   `;
-  document.getElementById("copyShareBtn").addEventListener("click", async () => {
+  const copyShareBtn = document.getElementById("copyShareBtn");
+  if (copyShareBtn) copyShareBtn.addEventListener("click", async () => {
     const status = document.getElementById("shareStatus");
     const input = document.getElementById("shareInput");
     try {
@@ -3732,6 +3917,11 @@ function renderList(id) {
     btn.addEventListener("click", () => {
       const item = list.items[Number(btn.getAttribute("data-idx"))];
       if (!item) return;
+      if (list.auto) {
+        setIssueRead(item.series, item.i, false);
+        renderList(id);
+        return;
+      }
       removeListItem(list.id, item.series, item.i);
       if (hash.indexOf("#l=") === 0) {
         const updated = listById(id);
