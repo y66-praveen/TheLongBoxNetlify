@@ -172,6 +172,56 @@ function buildEvents() {
 
 const creators = buildCreators();
 const events = buildEvents();
+
+// ---------------------------------------------------------------------------
+// Related series by shared writers, written to /related.json. Series and comic
+// pages fetch this file after first paint; no other page loads it.
+// Format: { "series-slug": [[related-slug, shared-score, [writer names]], ...] }
+// ---------------------------------------------------------------------------
+const seriesWriters = new Map();
+for (const it of issues) {
+  const writers = String(writerFor(it) || "").split(/\s*,\s*/).map((n) => n.trim()).filter(Boolean);
+  if (!writers.length) continue;
+  if (!seriesWriters.has(it.series)) seriesWriters.set(it.series, new Map());
+  const map = seriesWriters.get(it.series);
+  for (const w of writers) map.set(w, (map.get(w) || 0) + 1);
+}
+const writerSeries = new Map();
+for (const [seriesName, wmap] of seriesWriters) {
+  for (const w of wmap.keys()) {
+    if (!writerSeries.has(w)) writerSeries.set(w, []);
+    writerSeries.get(w).push(seriesName);
+  }
+}
+const manifestBySlug = new Map(manifest.series.map((s) => [s.slug, s]));
+const slugByName = new Map(manifest.series.map((s) => [s.name, s.slug]));
+const related = {};
+for (const s of manifest.series) {
+  const wmap = seriesWriters.get(s.name);
+  if (!wmap) continue;
+  const top = [...wmap.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 8);
+  const scores = new Map();
+  for (const [w, c] of top) {
+    for (const other of writerSeries.get(w) || []) {
+      if (other === s.name) continue;
+      const otherSlug = slugByName.get(other);
+      if (!otherSlug || !manifestBySlug.has(otherSlug)) continue;
+      const otherCount = seriesWriters.get(other).get(w) || 0;
+      if (!scores.has(otherSlug)) scores.set(otherSlug, { score: 0, writers: [] });
+      const entry = scores.get(otherSlug);
+      const shared = Math.min(c, otherCount);
+      entry.score += shared;
+      entry.writers.push([w, shared]);
+    }
+  }
+  const list = [...scores.entries()]
+    .sort((a, b) => b[1].score - a[1].score || manifestBySlug.get(b[0]).count - manifestBySlug.get(a[0]).count || a[0].localeCompare(b[0]))
+    .slice(0, 5)
+    .map(([slug, entry]) => [slug, entry.score, entry.writers.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 2).map((x) => x[0])]);
+  if (list.length) related[s.slug] = list;
+}
+const relatedJson = JSON.stringify(related);
+fs.writeFileSync(path.join(ROOT, "related.json"), relatedJson);
 // _redirects format is: from  to  [status]. The target carries a trailing
 // slash so the redirect lands on the final pretty URL in one hop.
 const creatorRedirects = creators
@@ -398,5 +448,6 @@ if (WANT_DIST) {
 }
 
 console.log(`meta.js: ${metaJs.length} bytes, ${Object.keys(yearCounts).length} years`);
+console.log(`related.json: ${relatedJson.length} bytes, ${Object.keys(related).length} series`);
 console.log(`Sitemap: ${allRoutes.length} URLs (${core.length} pages, ${seriesRoutes.length} series, ${creatorRoutes.length} creators, ${eventRoutes.length} events)`);
 console.log(`Issues: ${issues.length}, series: ${manifest.series.length}, writers: ${creators.length}, events: ${events.length}`);

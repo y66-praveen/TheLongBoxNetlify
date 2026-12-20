@@ -11,6 +11,10 @@ const READ_KEY = "archive616_read_v2";
 const LEGACY_READ_KEY = "archive616_read";
 const LISTS_KEY = "archive616_lists_v1";
 const APP_ORIGIN = window.location.origin;
+// Official read and buy links. Set ASSOCIATES_TAG to the Amazon Associates tag
+// (for example "yourtag-21") to turn on affiliate tracking in one place.
+const ASSOCIATES_TAG = "";
+const PUBLISHER_NAME = "Marvel";
 
 const PAGE_SIZE = 50;
 const SERIES_PER_PAGE = 60;
@@ -137,12 +141,14 @@ function enrichmentFor(item) {
 }
 
 // ---------- Slugs ----------
+const SERIES_BY_SLUG = {};
 function buildSlugMaps() {
   seriesNames.forEach(name => {
     const meta = SERIES_META[name];
     const slug = (meta && meta.slug) || name.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
     seriesToSlug[name] = slug;
     slugToSeries[slug] = name;
+    SERIES_BY_SLUG[slug] = meta || null;
   });
 }
 function slugify(name) { return seriesToSlug[name] || encodeURIComponent(name); }
@@ -358,6 +364,137 @@ function impClass(imp) { return "imp-" + String(imp || "").replace(/\s+/g, ""); 
 function monthShort(d) {
   const m = (d || "").split(" ")[0];
   return m || "";
+}
+
+// ---------- Official read and buy links ----------
+function marvelSearchUrl(query) {
+  return "https://www.marvel.com/search?content_type=comics&query=" + encodeURIComponent(query);
+}
+function amazonSearchUrl(query) {
+  let url = "https://www.amazon.in/s?k=" + encodeURIComponent(query);
+  if (ASSOCIATES_TAG) url += "&tag=" + encodeURIComponent(ASSOCIATES_TAG);
+  return url;
+}
+function readBuyHTML(seriesName, issue) {
+  const marvelQuery = issue != null ? seriesName + " " + issue : seriesName;
+  const amazonQuery = issue != null ? seriesName + " #" + issue + " comic" : seriesName + " comic";
+  return `<div class="read-buy">
+    <a class="btn btn-primary read-buy-marvel" href="${esc(marvelSearchUrl(marvelQuery))}" target="_blank" rel="noopener">Read on Marvel</a>
+    <a class="btn btn-ghost read-buy-amazon" href="${esc(amazonSearchUrl(amazonQuery))}" target="_blank" rel="noopener">Buy on Amazon</a>
+  </div>`;
+}
+
+// ---------- Comic detail helpers ----------
+function issuePageHref(item) {
+  return "/series/" + slugify(item.series) + "/" + encodeURIComponent(item.i);
+}
+function writerLinksHTML(writerValue) {
+  const names = splitWriters(writerValue);
+  if (!names.length) return `<span class="meta-unknown">Not recorded yet</span>`;
+  return names.map(n => `<a class="text-link" href="/creator/${encodeURIComponent(creatorSlug(n))}" data-link>${esc(n)}</a>`).join(", ");
+}
+// A designed type cover is used until the data has a cover image URL.
+function typeCoverHTML(seriesName, opts) {
+  opts = opts || {};
+  const meta = SERIES_META[seriesName] || {};
+  const coverUrl = opts.cover || meta.cover || "";
+  const label = opts.issue != null ? seriesName + " #" + opts.issue : seriesName;
+  if (coverUrl) {
+    return `<div class="comic-cover"><img class="comic-cover-img" src="${esc(coverUrl)}" alt="Cover of ${esc(label)}" loading="lazy"></div>`;
+  }
+  const firstYear = (meta.first && meta.first.y != null) ? meta.first.y : (opts.year || "");
+  const eraText = opts.era || (meta.era ? eraLabel(meta.era) : "");
+  return `<div class="comic-cover type-cover" role="img" aria-label="Type cover for ${esc(label)}. Publisher ${esc(PUBLISHER_NAME)}. First year ${esc(firstYear)}. ${esc(eraText)}.">
+    <span class="type-cover-head"><span class="type-cover-pub">${esc(PUBLISHER_NAME)}</span><span class="type-cover-tag">Type cover</span></span>
+    <span class="type-cover-title">${esc(seriesName)}</span>
+    ${opts.issue != null ? `<span class="type-cover-issue">#${esc(opts.issue)}</span>` : `<span class="type-cover-year-big">${esc(firstYear)}</span>`}
+    <span class="type-cover-foot"><span class="type-cover-year">${esc(firstYear)}</span><span class="type-cover-era">${esc(eraText)}</span></span>
+  </div>`;
+}
+
+// Related series by shared writers, written by tools/build-routes.mjs to
+// /related.json. Only series and comic pages fetch it, after the page is up.
+let RELATED_PROMISE = null;
+function loadRelated() {
+  if (!RELATED_PROMISE) {
+    RELATED_PROMISE = fetch("/related.json", { credentials: "same-origin" })
+      .then(res => res.ok ? res.json() : {})
+      .catch(() => ({}));
+  }
+  return RELATED_PROMISE;
+}
+function renderRelatedBlock(host, seriesName, items, currentItem) {
+  if (!host) return;
+  const meta = SERIES_META[seriesName];
+  const slug = meta ? meta.slug : slugify(seriesName);
+  let more = [];
+  if (currentItem) {
+    const idx = items.findIndex(it => it.series === currentItem.series && String(it.i) === String(currentItem.i));
+    if (idx >= 0) {
+      more = items.slice(Math.max(0, idx - 2), idx).concat(items.slice(idx + 1, idx + 5));
+    }
+  } else {
+    more = items.slice(0, 6);
+  }
+  const moreHTML = more.length ? `<div class="related-block">
+      <h3 class="related-sub">More in ${esc(seriesName)}</h3>
+      <div class="related-issues">
+        ${more.map(it => `<a class="related-issue" href="${issuePageHref(it)}" data-link><span class="ri-num">#${esc(it.i)}</span><span class="ri-date">${esc(it.d)}</span></a>`).join("")}
+      </div>
+    </div>` : "";
+  host.hidden = false;
+  host.innerHTML = `<h2 class="section-title" id="relatedH"><span class="section-num">Related</span> Similar reads</h2>
+    ${moreHTML}
+    <div class="related-block" id="relatedSeriesBlock" hidden>
+      <h3 class="related-sub">Series with shared writers</h3>
+      <div class="related-grid" id="relatedSeriesGrid"></div>
+    </div>
+    <div class="related-block">
+      <h3 class="related-sub">Characters</h3>
+      <p class="related-empty">Character links are not in the data yet. They will appear when character data is added.</p>
+    </div>`;
+  loadRelated().then(map => {
+    const list = (map && map[slug]) || [];
+    const grid = host.querySelector("#relatedSeriesGrid");
+    const block = host.querySelector("#relatedSeriesBlock");
+    if (!grid || !block) return;
+    const cards = list.map(entry => {
+      const relMeta = SERIES_BY_SLUG[entry[0]];
+      if (!relMeta) return "";
+      const writers = entry[2] || [];
+      return `<a class="related-card" href="/series/${relMeta.slug}" data-link>
+        <span class="related-card-name">${esc(relMeta.name)}</span>
+        <span class="related-card-meta">${num(relMeta.count)} issue${relMeta.count === 1 ? "" : "s"} &middot; ${esc(relMeta.first.y)}&ndash;${esc(relMeta.last.y)}</span>
+        <span class="related-card-why">Shared writer${writers.length === 1 ? "" : "s"}: ${esc(writers.join(", "))}</span>
+      </a>`;
+    }).join("");
+    if (!cards) return;
+    grid.innerHTML = cards;
+    block.hidden = false;
+  });
+}
+function renderComicNeighbours(item) {
+  const host = document.getElementById("comicNextPrev");
+  if (!host) return;
+  neighbourListFor(item).then(list => {
+    if (!document.contains(host)) return;
+    const idx = list.findIndex(it => it.series === item.series && String(it.i) === String(item.i));
+    const prev = idx > 0 ? list[idx - 1] : null;
+    const next = idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null;
+    const card = (it, dir, label, emptyText) => it
+      ? `<a class="nextprev-card nextprev-${dir}" href="${issuePageHref(it)}" data-link>
+          <span class="nextprev-label">${label}</span>
+          <span class="nextprev-title">${esc(it.series)} <b>#${esc(it.i)}</b></span>
+          <span class="nextprev-meta">${esc(it.d)} &middot; ${esc(eraLabel(it.v))}</span>
+        </a>`
+      : `<span class="nextprev-card nextprev-${dir} is-disabled">
+          <span class="nextprev-label">${label}</span>
+          <span class="nextprev-title">${emptyText}</span>
+        </span>`;
+    host.innerHTML = card(prev, "prev", "Previous", "Start of the reading order") + card(next, "next", "Read next", "End of the reading order");
+  }).catch(() => {
+    host.innerHTML = `<p class="related-empty">Neighbours are not available right now.</p>`;
+  });
 }
 
 // ---------- Data loading ----------
@@ -1084,20 +1221,7 @@ function openRandomIssue() {
   randomCandidateList().then(list => {
     if (!list.length) return;
     const pick = list[Math.floor(Math.random() * list.length)];
-    modalList = [pick];
-    modalIndex = 0;
-    modalRandomMode = true;
-    modalBaseSeries = null;
-    cancelClose(modalOverlay);
-    if (modalOverlay.hidden) {
-      modalTrigger = document.activeElement;
-      modalOverlay.hidden = false;
-      originFrom(issueDialog, modalTrigger, "50% 0");
-      pushOverlay(modalOverlay);
-    }
-    renderModal();
-    history.replaceState(null, "", modalPathFor(pick) + window.location.search);
-    setTimeout(() => { if (modalClose) modalClose.focus(); }, 30);
+    navigate(issuePageHref(pick));
   }).catch(err => console.error(err)).then(() => {
     if (randomBtn) randomBtn.disabled = false;
   });
@@ -1718,18 +1842,13 @@ function mountIssueBrowser(host, opts) {
       if (item) addToListDialog([{ series: item.series, i: item.i }]);
       return;
     }
-    const link = e.target.closest(".issue-link");
-    if (link) {
-      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      const row = link.closest(".issue-row");
-      const idx = row ? Number(row.getAttribute("data-idx")) : -1;
-      if (view.filtered[idx]) { e.preventDefault(); openModalAt(view.filtered, idx, view.baseSeries); }
-      return;
-    }
     const row = e.target.closest(".issue-row");
     if (row && !e.target.closest("a, button")) {
-      const idx = Number(row.getAttribute("data-idx"));
-      if (view.filtered[idx]) openModalAt(view.filtered, idx, view.baseSeries, { skipPush: false });
+      const link = row.querySelector(".issue-link");
+      if (link && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        navigate(link.getAttribute("href"));
+      }
     }
   });
 
@@ -1862,7 +1981,7 @@ function drawCommandResults(rawQuery) {
     }
     if (entry.type === "issue") {
       const it = entry.item;
-      return `<a ${common} href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link><span class="cmdk-type">Issue</span><span class="cmdk-name">${esc(it.series)} <b>#${esc(it.i)}</b></span><span class="cmdk-meta">${esc(it.d)}</span></a>`;
+      return `<a ${common} href="${issuePageHref(it)}" data-link><span class="cmdk-type">Issue</span><span class="cmdk-name">${esc(it.series)} <b>#${esc(it.i)}</b></span><span class="cmdk-meta">${esc(it.d)}</span></a>`;
     }
     if (entry.type === "all") {
       return `<a ${common} href="/all?q=${encodeURIComponent(entry.q)}" data-link><span class="cmdk-type">Search</span><span class="cmdk-name">See all matches for &ldquo;${esc(entry.q)}&rdquo;</span><span class="cmdk-meta">Full reading order</span></a>`;
@@ -1886,7 +2005,7 @@ function chooseCommandEntry(entry) {
   closeCommandBox();
   if (!entry) return;
   if (entry.type === "series") navigate(buildPath("series", { seriesName: entry.s.name }));
-  else if (entry.type === "issue") navigate("/all/" + slugify(entry.item.series) + "/" + encodeURIComponent(entry.item.i));
+  else if (entry.type === "issue") navigate(issuePageHref(entry.item));
   else if (entry.type === "all") navigate("/all?q=" + encodeURIComponent(entry.q));
   else if (entry.type === "link") navigate(entry.href);
 }
@@ -1907,6 +2026,25 @@ function renderExplore() {
     .filter(n => SERIES_META[n]);
   const writers = LB_META ? num(LB_META.writerCount) : "—";
   const eventsCount = LB_META ? num(LB_META.eventCount) : "—";
+  const decadeMap = new Map();
+  years.forEach(y => {
+    const d = Math.floor(y / 10) * 10;
+    if (!decadeMap.has(d)) decadeMap.set(d, []);
+    decadeMap.get(d).push(y);
+  });
+  const decadeHTML = [...decadeMap.entries()].map(([d, ys]) => `
+    <div class="decade-group" data-decade="${d}">
+      <button class="decade-chip" type="button" aria-expanded="false" aria-controls="decade-panel-${d}">
+        <span class="decade-label">${d}s</span>
+        <span class="decade-count">${ys.length} year${ys.length === 1 ? "" : "s"}</span>
+        <span class="decade-chev" aria-hidden="true">+</span>
+      </button>
+      <div class="decade-panel" id="decade-panel-${d}" aria-hidden="true" inert><div class="decade-panel-inner">
+        <div class="decade-year-grid">
+          ${ys.map(y => `<a class="year-chip" href="/all?year=${y}" data-link><span>${y}</span></a>`).join("")}
+        </div>
+      </div></div>
+    </div>`).join("");
 
   pageArea.innerHTML = `
     <section class="hero">
@@ -1966,9 +2104,10 @@ function renderExplore() {
 
     <section class="section" aria-labelledby="yearH">
       <h2 class="section-title" id="yearH"><span class="section-num">04</span> Browse by year</h2>
-      <div class="year-grid">
+      <div class="year-grid year-grid--desktop">
         ${years.map(y => `<a class="year-chip" href="/all?year=${y}" data-link><span>${y}</span></a>`).join("")}
       </div>
+      <div class="decade-filter" id="decadeFilter">${decadeHTML}</div>
     </section>
 
     <section class="section" aria-labelledby="quickH">
@@ -1988,6 +2127,26 @@ function renderExplore() {
 
   const homeRandom = document.getElementById("homeRandomBtn");
   if (homeRandom) homeRandom.addEventListener("click", openRandomIssue);
+
+  // Phone-only decade chips: one decade opens at a time.
+  const decadeFilter = document.getElementById("decadeFilter");
+  if (decadeFilter) {
+    decadeFilter.addEventListener("click", (e) => {
+      const btn = e.target.closest(".decade-chip");
+      if (!btn) return;
+      const group = btn.closest(".decade-group");
+      const open = btn.getAttribute("aria-expanded") !== "true";
+      decadeFilter.querySelectorAll(".decade-group").forEach(g => {
+        const b = g.querySelector(".decade-chip");
+        const p = g.querySelector(".decade-panel");
+        const shouldOpen = g === group && open;
+        g.classList.toggle("is-open", shouldOpen);
+        b.setAttribute("aria-expanded", String(shouldOpen));
+        p.setAttribute("aria-hidden", String(!shouldOpen));
+        p.inert = !shouldOpen;
+      });
+    });
+  }
 
   // ---- Hero search (combobox): series from the manifest, issues only if already loaded ----
   const heroInput = document.getElementById("exploreSearchInput");
@@ -2042,7 +2201,7 @@ function renderExplore() {
         </a>`;
       } else if (m.type === "issue") {
         const it = m.item;
-        html += `<a id="${id}" class="hero-result" role="option" aria-selected="false" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link>
+        html += `<a id="${id}" class="hero-result" role="option" aria-selected="false" href="${issuePageHref(it)}" data-link>
           <span class="hero-result-kind">Issue</span>
           <span class="hero-result-main"><span class="hero-result-series">${esc(it.series)} <b>#${esc(it.i)}</b></span><span class="hero-result-meta">${esc(it.d)} &middot; ${esc(eraLabel(it.v))}</span></span>
         </a>`;
@@ -2300,25 +2459,53 @@ function renderSeries(name, modalIssue, params, token) {
     items.forEach(it => { if (!eraList.includes(it.v)) eraList.push(it.v); });
     const seriesRead = readCountFor(items);
     const seriesPct = items.length ? Math.round((seriesRead / items.length) * 100) : 0;
+    const writerCounts = new Map();
+    items.forEach(it => {
+      const enr = enrichmentFor(it);
+      splitWriters(enr && enr.w).forEach(n => writerCounts.set(n, (writerCounts.get(n) || 0) + 1));
+    });
+    const topWriters = [...writerCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 8)
+      .map(entry => entry[0]);
+    const writersHTML = topWriters.length
+      ? topWriters.map(n => `<a class="text-link" href="/creator/${encodeURIComponent(creatorSlug(n))}" data-link>${esc(n)}</a>`).join(", ")
+      : `<span class="meta-unknown">Not recorded yet</span>`;
     pageArea.innerHTML = `
-      <header class="page-head">
-        <p class="page-kicker">${esc(eraList.map(eraLabel).join(" \u00b7 "))}</p>
-        <h1 class="page-title">${esc(name)}</h1>
-        <p class="page-lede">Every issue of ${esc(name)} in comic reading order, from ${esc(meta.first.d)} to ${esc(meta.last.d)}. Read from the start, mark issues as read, or filter by era, year, writer or importance.</p>
-        <dl class="head-figures">
-          <div><dt>Issues</dt><dd>${num(items.length)}</dd></div>
-          <div><dt>First</dt><dd>#${esc(items[0].i)} &middot; ${esc(items[0].d)}</dd></div>
-          <div><dt>Latest</dt><dd>#${esc(items[items.length - 1].i)} &middot; ${esc(items[items.length - 1].d)}</dd></div>
-        </dl>
-        <div class="series-progress" aria-label="Series reading progress">
-          <div class="sp-head"><span>Series progress</span><span id="spLabel">${num(seriesRead)} of ${num(items.length)} read</span></div>
-          <div class="progress-track"><i id="spFill" style="width:${seriesPct}%"></i></div>
-        </div>
-        <div class="creator-actions">
-          <button class="btn btn-ghost" id="addSeriesList" type="button">Add all ${num(items.length)} issues to a list</button>
+      <header class="page-head page-head--rich">
+        <div class="comic-hero">
+          ${typeCoverHTML(name, { era: eraList.length ? eraLabel(eraList[0]) : (meta.era ? eraLabel(meta.era) : ""), year: meta.first.y })}
+          <div class="comic-info">
+            <p class="page-kicker">${esc(eraList.map(eraLabel).join(" \u00b7 "))}</p>
+            <h1 class="page-title">${esc(name)}</h1>
+            <p class="page-lede">Every issue of ${esc(name)} in comic reading order, from ${esc(meta.first.d)} to ${esc(meta.last.d)}. Read from the start, mark issues as read, or filter by era, year, writer or importance.</p>
+            <dl class="head-figures">
+              <div><dt>Issues</dt><dd>${num(items.length)}</dd></div>
+              <div><dt>First</dt><dd>#${esc(items[0].i)} &middot; ${esc(items[0].d)}</dd></div>
+              <div><dt>Latest</dt><dd>#${esc(items[items.length - 1].i)} &middot; ${esc(items[items.length - 1].d)}</dd></div>
+            </dl>
+            <dl class="comic-facts">
+              <div><dt>Publisher</dt><dd>${esc(PUBLISHER_NAME)}</dd></div>
+              <div><dt>Years</dt><dd>${esc(meta.first.y)}&ndash;${esc(meta.last.y)}</dd></div>
+              <div><dt>Era</dt><dd>${esc(eraList.map(eraLabel).join(", "))}</dd></div>
+            </dl>
+            <dl class="comic-people">
+              <div><dt>Writers</dt><dd>${writersHTML}</dd></div>
+              <div><dt>Artists</dt><dd><span class="meta-unknown">Not recorded yet</span></dd></div>
+            </dl>
+            ${readBuyHTML(name)}
+            <div class="series-progress" aria-label="Series reading progress">
+              <div class="sp-head"><span>Series progress</span><span id="spLabel">${num(seriesRead)} of ${num(items.length)} read</span></div>
+              <div class="progress-track"><i id="spFill" style="width:${seriesPct}%"></i></div>
+            </div>
+            <div class="creator-actions">
+              <button class="btn btn-ghost" id="addSeriesList" type="button">Add all ${num(items.length)} issues to a list</button>
+            </div>
+          </div>
         </div>
       </header>
-      <div id="seriesBrowserHost"></div>`;
+      <div id="seriesBrowserHost"></div>
+      <section class="section comic-section" id="seriesRelated" aria-labelledby="relatedH" hidden></section>`;
     currentSeriesProgress = { items: items, fillEl: document.getElementById("spFill"), labelEl: document.getElementById("spLabel") };
     const addSeriesBtn = document.getElementById("addSeriesList");
     if (addSeriesBtn) addSeriesBtn.addEventListener("click", () => addToListDialog(items.map(it => ({ series: it.series, i: it.i }))));
@@ -2328,15 +2515,110 @@ function renderSeries(name, modalIssue, params, token) {
       showSeries: false,
       baseSeries: name,
       returnPath: buildPath("series", { seriesName: name }),
-      deepFind: modalIssue ? (it) => it.series === name && String(it.i) === String(modalIssue) : null,
-      deepFindMissing: modalIssue ? `Issue #${modalIssue} is not in the current filtered list.` : null,
       focusSearch: false,
     });
+    renderRelatedBlock(document.getElementById("seriesRelated"), name, items, null);
+  });
+}
+
+// ---------- Views: one comic issue (/series/<slug>/<issue>, /all/<slug>/<issue>) ----------
+function renderComic(seriesName, issue, token) {
+  if (!SERIES_META[seriesName]) { renderNotFound(); return Promise.resolve(); }
+  const meta = SERIES_META[seriesName];
+  const canonicalPath = "/series/" + meta.slug + "/" + encodeURIComponent(issue);
+  modalReturnPath = buildPath("series", { seriesName });
+  if (!SERIES_CACHE.has(seriesName)) skeletonSimplePage(meta.era, `${seriesName} #${issue}`, "Loading this issue.", 6);
+  return loadSeriesIssues(seriesName).then(items => {
+    if (token !== routeToken) return;
+    const idx = items.findIndex(it => String(it.i) === String(issue));
+    if (idx < 0) {
+      renderNotFound(`Issue #${issue} is not in the ${seriesName} archive. Browse the series or go back to the full reading order.`);
+      return;
+    }
+    const item = items[idx];
+    pageArea.removeAttribute("aria-busy");
+    const enr = enrichmentFor(item);
+    const writerValue = enr && enr.w ? enr.w : "";
+    const summary = enr && enr.s ? enr.s : "";
+    const tags = tagList(item.tags);
+    const eraText = eraLabel(item.v);
+    const readNow = isIssueRead(item.series, item.i);
+    applyBaseSEO({
+      title: `${item.series} #${item.i} — The Long Box`,
+      description: summary || `${item.series} #${item.i}, cover date ${item.d}. Part of The Long Box comic reading guide and Marvel reading order.`,
+      path: canonicalPath,
+      type: "article",
+      crumbs: [{ name: "Series index", path: "/browse" }, { name: item.series, path: "/series/" + meta.slug }, { name: `#${item.i}`, path: canonicalPath }],
+      article: (typeof LongBoxSEO !== "undefined") ? LongBoxSEO.issueArticle(item, enr, canonicalPath) : null,
+    });
+    pageArea.innerHTML = `
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <a href="/browse" data-link>Series</a><span aria-hidden="true">/</span>
+        <a href="/series/${meta.slug}" data-link>${esc(item.series)}</a><span aria-hidden="true">/</span>
+        <span aria-current="page">#${esc(item.i)}</span>
+      </nav>
+      <article class="comic-detail">
+        <header class="page-head page-head--rich">
+          <div class="comic-hero">
+            ${typeCoverHTML(item.series, { cover: item.cover, issue: item.i, era: eraText, year: item.y })}
+            <div class="comic-info">
+              <p class="page-kicker">${esc(eraText)}</p>
+              <h1 class="page-title">${esc(item.series)} <span class="comic-issue-num">#${esc(item.i)}</span></h1>
+              <p class="comic-sub"><a class="text-link" href="/series/${meta.slug}" data-link>${esc(item.series)}</a> <span class="comic-sub-meta">${esc(meta.first.y)}&ndash;${esc(meta.last.y)} &middot; ${num(meta.count)} issue${meta.count === 1 ? "" : "s"}</span></p>
+              <dl class="comic-facts">
+                <div><dt>Publisher</dt><dd>${esc(PUBLISHER_NAME)}</dd></div>
+                <div><dt>Cover date</dt><dd>${esc(item.d)}</dd></div>
+                <div><dt>Story year</dt><dd>${item.sy ? esc(item.sy) : `<span class="meta-unknown">Not recorded</span>`}</dd></div>
+                <div><dt>Era</dt><dd>${esc(eraText)}</dd></div>
+                <div><dt>Importance</dt><dd><span class="imp-tag ${impClass(item.imp)}">${esc(item.imp)}</span></dd></div>
+              </dl>
+              <dl class="comic-people">
+                <div><dt>Writers</dt><dd>${writerLinksHTML(writerValue)}</dd></div>
+                <div><dt>Artists</dt><dd><span class="meta-unknown">Not recorded yet</span></dd></div>
+              </dl>
+              ${readBuyHTML(item.series, item.i)}
+              <div class="comic-actions">
+                <button class="btn btn-ghost${readNow ? " is-read" : ""}" id="comicRead" type="button" aria-pressed="${readNow}">${readNow ? "Read \u2713" : "Mark as read"}</button>
+                <button class="btn btn-ghost" id="comicAddList" type="button">Add to list</button>
+              </div>
+            </div>
+          </div>
+        </header>
+        ${summary ? `<section class="section comic-section" aria-labelledby="whatHappensH">
+          <h2 class="section-title" id="whatHappensH"><span class="section-num">Story</span> What happens</h2>
+          <p class="comic-summary">${esc(summary)}</p>
+        </section>` : ""}
+        <section class="section comic-section" aria-labelledby="tagsH">
+          <h2 class="section-title" id="tagsH"><span class="section-num">Tags</span> Tags</h2>
+          <div class="comic-tags">${tags.length ? tags.map(t => `<span class="tag-pill">${esc(t)}</span>`).join("") : `<span class="tag-pill">No special tags</span>`}</div>
+        </section>
+        <section class="section comic-section" aria-labelledby="nextPrevH">
+          <h2 class="section-title" id="nextPrevH"><span class="section-num">Order</span> Previous and read next</h2>
+          <div class="nextprev" id="comicNextPrev" aria-live="polite"><p class="related-empty">Finding the next issue in reading order&hellip;</p></div>
+        </section>
+        <section class="section comic-section" id="comicRelated" aria-labelledby="relatedH" hidden></section>
+      </article>`;
+    const readBtn = document.getElementById("comicRead");
+    if (readBtn) {
+      readBtn.setAttribute("aria-label", readNow ? `Read: ${item.series} #${item.i}, click to mark unread` : `Mark as read: ${item.series} #${item.i}`);
+      readBtn.addEventListener("click", () => {
+        const nowRead = !isIssueRead(item.series, item.i);
+        setIssueRead(item.series, item.i, nowRead);
+        readBtn.textContent = nowRead ? "Read \u2713" : "Mark as read";
+        readBtn.setAttribute("aria-pressed", String(nowRead));
+        readBtn.classList.toggle("is-read", nowRead);
+        readBtn.setAttribute("aria-label", nowRead ? `Read: ${item.series} #${item.i}, click to mark unread` : `Mark as read: ${item.series} #${item.i}`);
+      });
+    }
+    const addBtn = document.getElementById("comicAddList");
+    if (addBtn) addBtn.addEventListener("click", () => addToListDialog([{ series: item.series, i: item.i }]));
+    renderComicNeighbours(item);
+    renderRelatedBlock(document.getElementById("comicRelated"), seriesName, items, item);
   });
 }
 
 // ---------- Views: not found ----------
-function renderNotFound() {
+function renderNotFound(lede) {
   modalReturnPath = "/";
   applyBaseSEO({
     title: "Page Not Found — The Long Box",
@@ -2349,7 +2631,7 @@ function renderNotFound() {
     <header class="page-head">
       <p class="page-kicker">404</p>
       <h1 class="page-title">Not in the archive</h1>
-      <p class="page-lede">That series or page does not exist. <a class="text-link" href="/" data-link>Go to the front page</a> or <a class="text-link" href="/browse" data-link>browse all series</a>.</p>
+      <p class="page-lede">${lede ? esc(lede) : `That series or page does not exist. <a class="text-link" href="/" data-link>Go to the front page</a> or <a class="text-link" href="/browse" data-link>browse all series</a>.`}</p>
     </header>`;
 }
 
@@ -3031,7 +3313,7 @@ function renderCreator(slug, token) {
             <span>${num(seriesIssues.length)} issue${seriesIssues.length === 1 ? "" : "s"} &middot; ${seriesIssues[0].y}&ndash;${seriesIssues[seriesIssues.length - 1].y}</span>
           </h3>
           <div class="creator-issues">
-            ${shown.map(it => `<a class="creator-issue" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link>
+            ${shown.map(it => `<a class="creator-issue" href="${issuePageHref(it)}" data-link>
               <span class="ci-num">#${esc(it.i)}</span>
               <span class="ci-date">${esc(it.d)}</span>
             </a>`).join("")}
@@ -3298,7 +3580,7 @@ function renderList(id) {
     <div class="list-items">
       ${list.items.length ? list.items.map((it, idx) => `
         <div class="list-item">
-          <a class="list-item-link" href="/all/${slugify(it.series)}/${encodeURIComponent(it.i)}" data-link>
+          <a class="list-item-link" href="${issuePageHref(it)}" data-link>
             <span class="list-item-name">${esc(it.series)} <b>#${esc(it.i)}</b></span>
             <span class="list-item-meta">Open issue</span>
           </a>
@@ -3350,7 +3632,7 @@ function parseRoute() {
   if (head === "all") {
     if (segs.length >= 3) {
       const seriesName = unslug(segs[1]);
-      if (seriesName) return { name: "all", params, deep: { series: seriesName, issue: decodeURIComponent(segs[2]) } };
+      if (seriesName) return { name: "comic", seriesName, issue: decodeURIComponent(segs[2]), params };
     }
     return { name: "all", params };
   }
@@ -3368,8 +3650,8 @@ function parseRoute() {
   if (head === "series" && segs[1]) {
     const seriesName = unslug(segs[1]);
     if (!seriesName) return { name: "notfound", params };
-    const modalIssue = segs[2] ? decodeURIComponent(segs[2]) : null;
-    return { name: "series", seriesName, modalIssue, params };
+    if (segs[2]) return { name: "comic", seriesName, issue: decodeURIComponent(segs[2]), params };
+    return { name: "series", seriesName, params };
   }
   return { name: "notfound", params };
 }
@@ -3408,7 +3690,7 @@ function updateNavActive(r) {
   else if (key === "creator") key = "creators";
   else if (key === "event") key = "events";
   else if (key === "list") key = "lists";
-  else if (key === "series" || key === "notfound") key = "";
+  else if (key === "series" || key === "comic" || key === "notfound") key = "";
   document.querySelectorAll("[data-nav]").forEach(el => {
     if (el.getAttribute("data-nav") === key) el.setAttribute("aria-current", "page");
     else el.removeAttribute("aria-current");
@@ -3433,7 +3715,7 @@ function route() {
   hideModalForRoute();
   const r = parseRoute();
   updateNavActive(r);
-  if (r.name !== "series" || !r.modalIssue) window.scrollTo({ top: 0 });
+  window.scrollTo({ top: 0 });
   const fail = (err) => {
     if (token !== routeToken) return;
     console.error(err);
@@ -3461,7 +3743,8 @@ function route() {
   else if (r.name === "events") renderEvents(token).catch(fail);
   else if (r.name === "event") renderEvent(r.eventSlug, token).catch(fail);
   else if (r.name === "paths") renderPaths(token).catch(fail);
-  else if (r.name === "series") renderSeries(r.seriesName, r.modalIssue, r.params, token).catch(fail);
+  else if (r.name === "series") renderSeries(r.seriesName, null, r.params, token).catch(fail);
+  else if (r.name === "comic") renderComic(r.seriesName, r.issue, token).catch(fail);
   else renderNotFound();
 }
 
