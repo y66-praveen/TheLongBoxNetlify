@@ -797,7 +797,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .filter-chip:hover { border-color: var(--accent); color: var(--accent-text); translate: 0 -1px; }
 
 .filter-dialog {
-  position: fixed; inset: 0; z-index: 110; display: flex; align-items: flex-start; justify-content: center;
+  /* Above the Netlify badge iframe (2147483645) so phone actions stay tappable. */
+  position: fixed; inset: 0; z-index: 2147483646; display: flex; align-items: flex-start; justify-content: center;
   padding: 6vh 16px 24px; background: var(--scrim); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
   overflow-y: auto; overscroll-behavior: contain; animation: lbFadeIn 180ms linear both;
 }
