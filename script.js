@@ -795,27 +795,36 @@ function initMagnetic() {
   }
 }
 
-// ---------- Pointer tilt for cover cards (desktop fine pointers only) ----------
+// ---------- Card depth: tiny pointer follow, press lift on touch ----------
 function initTilt() {
   const fine = window.matchMedia ? window.matchMedia("(hover: hover) and (pointer: fine)") : null;
-  if (!fine) return;
-  const MAX = 7;
+  const MAX = 1.4;
   let active = null, raf = 0, lastX = 0, lastY = 0;
+  let pressed = null;
+  function clearPointer(el) {
+    if (!el) return;
+    el.style.removeProperty("--prx");
+    el.style.removeProperty("--pry");
+  }
   function apply() {
     raf = 0;
     if (!active) return;
-    if (prefersReducedMotion() || !fine.matches) { reset(); return; }
+    if (prefersReducedMotion() || !fine || !fine.matches) { clearPointer(active); active = null; return; }
     const r = active.getBoundingClientRect();
-    if (!r.width || !r.height) { reset(); return; }
-    const px = (lastX - r.left) / r.width - 0.5;
-    const py = (lastY - r.top) / r.height - 0.5;
-    const clamp = (v) => Math.max(-0.5, Math.min(0.5, v));
-    active.style.setProperty("--ry", (clamp(px) * MAX * 2).toFixed(2) + "deg");
-    active.style.setProperty("--rx", (-clamp(py) * MAX * 2).toFixed(2) + "deg");
+    if (!r.width || !r.height) { clearPointer(active); active = null; return; }
+    const px = Math.max(-0.5, Math.min(0.5, (lastX - r.left) / r.width - 0.5));
+    const py = Math.max(-0.5, Math.min(0.5, (lastY - r.top) / r.height - 0.5));
+    active.style.setProperty("--pry", (px * MAX * 2).toFixed(2) + "deg");
+    active.style.setProperty("--prx", (-py * MAX * 2).toFixed(2) + "deg");
   }
   function reset() {
-    if (active) { active.style.removeProperty("--rx"); active.style.removeProperty("--ry"); }
+    if (active) clearPointer(active);
     active = null;
+  }
+  function releasePress() {
+    if (!pressed) return;
+    pressed.classList.remove("is-pressed");
+    pressed = null;
   }
   document.addEventListener("pointermove", (e) => {
     if (e.pointerType === "touch") return;
@@ -825,9 +834,18 @@ function initTilt() {
     lastX = e.clientX; lastY = e.clientY;
     if (!raf) raf = requestAnimationFrame(apply);
   }, { passive: true });
-  document.documentElement.addEventListener("pointerleave", reset);
-  window.addEventListener("blur", reset);
-  if (fine.addEventListener) fine.addEventListener("change", reset);
+  document.addEventListener("pointerdown", (e) => {
+    const card = e.target && e.target.closest ? e.target.closest(".tilt-card") : null;
+    if (!card) return;
+    releasePress();
+    pressed = card;
+    card.classList.add("is-pressed");
+  }, { passive: true });
+  document.addEventListener("pointerup", releasePress, { passive: true });
+  document.addEventListener("pointercancel", releasePress, { passive: true });
+  document.documentElement.addEventListener("pointerleave", () => { reset(); releasePress(); });
+  window.addEventListener("blur", () => { reset(); releasePress(); });
+  if (fine && fine.addEventListener) fine.addEventListener("change", reset);
   const rm = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
   if (rm && rm.addEventListener) rm.addEventListener("change", reset);
 }
@@ -2252,8 +2270,7 @@ function renderExplore() {
 
   const heroShelf = FLAGSHIP.slice(0, 4).map((name, i) => {
     const m = SERIES_META[name];
-    const rots = [-3.4, 2.4, -1.8, 3.2];
-    return `<a class="hero-cover tilt-card" href="/series/${m.slug}" data-link style="--rot:${rots[i]}deg;--i:${i}">
+    return `<a class="hero-cover tilt-card" href="/series/${m.slug}" data-link style="--i:${i}">
       <span class="hero-cover-art">${miniCoverHTML(name, { year: m.first.y, tag: "Series" })}</span>
       <span class="hero-cover-info"><span class="hero-cover-name">${esc(name)}</span><span class="hero-cover-meta">${num(m.count)} issues &middot; ${m.first.y}&ndash;${m.last.y}</span></span>
     </a>`;
