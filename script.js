@@ -413,24 +413,28 @@ function coverInitial(name) {
   const m = String(name || "").replace(/^the\s+/i, "").match(/[A-Za-z0-9]/);
   return m ? m[0].toUpperCase() : "L";
 }
-// Small shelf cover used on cards. Pure art, so it is hidden from assistive tech.
+// Shared type cover design: used for the big cover on detail pages and for
+// every fallback cover card on every page. Cover art is built once here.
+function typeCoverParts(seriesName, opts) {
+  const meta = SERIES_META[seriesName] || {};
+  const firstYear = (meta.first && meta.first.y != null) ? meta.first.y : (opts.year != null ? opts.year : "");
+  const eraRaw = opts.era || meta.era || "";
+  const eraText = opts.eraLabel ? eraLabel(eraRaw) : eraRaw;
+  const tone = opts.tone != null ? "cv-" + (((Number(opts.tone) % 6) + 6) % 6) : coverPalette(seriesName);
+  return { firstYear, eraText, tone, initial: coverInitial(seriesName) };
+}
+function typeCoverInnerHTML(seriesName, parts) {
+  return `<span class="type-cover-head"><span class="type-cover-pub">${esc(PUBLISHER_NAME)}</span><span class="type-cover-tag">616 archive</span></span>
+    <span class="type-cover-art"><span class="type-cover-title">${esc(seriesName)}</span><span class="type-cover-year-big">${esc(parts.firstYear)}</span></span>
+    <span class="type-cover-foot"><span class="type-cover-year">${esc(parts.firstYear)}</span><span class="type-cover-era">${esc(parts.eraText)}</span></span>`;
+}
+// Compact type cover used on cards. Pure art, so it is hidden from assistive tech.
 function miniCoverHTML(name, opts) {
   opts = opts || {};
-  const meta = SERIES_META[name] || {};
-  const year = opts.year || (meta.first && meta.first.y) || "";
-  const issue = opts.issue != null ? "#" + opts.issue : "";
-  const tag = opts.tag || (opts.issue != null ? "Issue" : "Series");
-  const footL = issue || (year ? String(year) : "Archive");
-  const footR = opts.era || (meta.count ? num(meta.count) + " issues" : "The Long Box");
-  const tone = opts.tone != null ? "cv-" + (((Number(opts.tone) % 6) + 6) % 6) : coverPalette(name);
-  return `<span class="mini-cover ${tone}" aria-hidden="true">
-    <span class="mini-cover-top"><span class="mini-cover-pub">616</span><span class="mini-cover-tag">${esc(tag)}</span></span>
-    <span class="mini-cover-art"><span class="mini-cover-initial">${esc(coverInitial(name))}</span><span class="mini-cover-dot"></span></span>
-    <span class="mini-cover-name">${esc(name)}</span>
-    <span class="mini-cover-foot"><span>${esc(footL)}</span><span>${esc(footR)}</span></span>
-  </span>`;
+  const parts = typeCoverParts(name, opts);
+  return `<span class="type-cover type-cover--card ${parts.tone}" aria-hidden="true"><span class="type-cover-glyph">${esc(parts.initial)}</span>${typeCoverInnerHTML(name, parts)}</span>`;
 }
-// A designed type cover is used until the data has a cover image URL.
+// The large designed type cover on issue and series detail pages.
 function typeCoverHTML(seriesName, opts) {
   opts = opts || {};
   const meta = SERIES_META[seriesName] || {};
@@ -439,14 +443,8 @@ function typeCoverHTML(seriesName, opts) {
   if (coverUrl) {
     return `<div class="comic-cover tilt-card"><img class="comic-cover-img" src="${esc(coverUrl)}" alt="Cover of ${esc(label)}" loading="lazy"></div>`;
   }
-  const firstYear = (meta.first && meta.first.y != null) ? meta.first.y : (opts.year || "");
-  const eraText = opts.era || (meta.era ? eraLabel(meta.era) : "");
-  return `<div class="comic-cover type-cover tilt-card ${coverPalette(seriesName)}" data-initial="${esc(coverInitial(seriesName))}" role="img" aria-label="Type cover for ${esc(label)}. Publisher ${esc(PUBLISHER_NAME)}. First year ${esc(firstYear)}. ${esc(eraText)}.">
-    <span class="type-cover-head"><span class="type-cover-pub">${esc(PUBLISHER_NAME)}</span><span class="type-cover-tag">616 archive</span></span>
-    <span class="type-cover-title">${esc(seriesName)}</span>
-    ${opts.issue != null ? `<span class="type-cover-issue">#${esc(opts.issue)}</span>` : `<span class="type-cover-year-big">${esc(firstYear)}</span>`}
-    <span class="type-cover-foot"><span class="type-cover-year">${esc(firstYear)}</span><span class="type-cover-era">${esc(eraText)}</span></span>
-  </div>`;
+  const parts = typeCoverParts(seriesName, { ...opts, eraLabel: true });
+  return `<div class="comic-cover type-cover tilt-card ${parts.tone}" data-initial="${esc(parts.initial)}" role="img" aria-label="Type cover for ${esc(label)}. Publisher ${esc(PUBLISHER_NAME)}. First year ${esc(parts.firstYear)}. ${esc(parts.eraText)}.">${typeCoverInnerHTML(seriesName, parts)}</div>`;
 }
 
 // Related series by shared writers, written by tools/build-routes.mjs to
@@ -836,12 +834,13 @@ function initTilt() {
 
 // ---------- Overlay stack, inert and focus trap ----------
 let listDialogEl = null;
+let filterDialogEl = null;
 let cmdkEl = null;
 const OVERLAY_STACK = [];
 function topOverlay() { return OVERLAY_STACK.length ? OVERLAY_STACK[OVERLAY_STACK.length - 1].el : null; }
 function syncInert() {
   const top = topOverlay();
-  const blocks = [siteHeader, pageArea, siteFooter, scrollTopBtn, siteDrawer, modalOverlay, listDialogEl, cmdkEl];
+  const blocks = [siteHeader, pageArea, siteFooter, scrollTopBtn, siteDrawer, modalOverlay, listDialogEl, filterDialogEl, cmdkEl];
   blocks.forEach(el => {
     if (!el) return;
     if (el === top) el.removeAttribute("inert");
@@ -1629,11 +1628,12 @@ function matchesFilters(i, state) {
   if (state.series && !i.series.toLowerCase().includes(state.series.trim().toLowerCase())) return false;
   if (state.event) {
     const wanted = state.event.trim().toLowerCase();
-    if (!eventNamesFor(i).some(name => name.toLowerCase() === wanted)) return false;
+    if (wanted && !eventNamesFor(i).some(name => name.toLowerCase().includes(wanted))) return false;
   }
   if (state.writer !== "all" && state.writer) {
+    const wanted = state.writer.trim().toLowerCase();
     const enr = enrichmentFor(i);
-    if (!enr || !splitWriters(enr.w).some(name => name.toLowerCase() === state.writer.trim().toLowerCase())) return false;
+    if (wanted && (!enr || !splitWriters(enr.w).some(name => name.toLowerCase().includes(wanted)))) return false;
   }
   return true;
 }
@@ -1655,17 +1655,31 @@ function applyFiltersAndSort(items, state) {
   return out;
 }
 
-// ---------- Toolbar + filter panel ----------
+// ---------- Toolbar, compact filter bar and More filters modal ----------
+function normaliseFilterState(raw) {
+  const s = { ...raw };
+  if (s.year !== "all") { s.from = ""; s.to = ""; }
+  else if (s.from && s.to && Number(s.from) > Number(s.to)) { const t = s.from; s.from = s.to; s.to = t; }
+  return s;
+}
 function buildFilterTools(host, items, params, onChange) {
-  let state = readStateFromParams(params);
+  if (filterDialogEl) {
+    const old = filterDialogEl;
+    popOverlay(old);
+    if (old.parentNode) old.parentNode.removeChild(old);
+    filterDialogEl = null;
+  }
+  let state = normaliseFilterState(readStateFromParams(params));
   const years = Array.from(new Set(items.map(i => i.y))).sort((a, b) => a - b);
   const erasInData = new Set(items.map(i => i.v));
   const eras = eraNames().filter(n => erasInData.has(n));
+  const presentImps = new Set(items.map(i => i.imp));
+  const imps = IMPORTANCE_ORDER.filter(v => presentImps.has(v));
   const wrap = document.createElement("div");
   wrap.className = "list-tools";
   wrap.innerHTML = `
-    <div class="toolbar">
-      <label class="field"><span class="field-label">Sort</span>
+    <div class="toolbar filter-bar" role="search" aria-label="Filter issues">
+      <label class="field filter-sort"><span class="field-label">Sort</span>
         <select id="fSort" class="field-select">
           <option value="asc"${state.sort === "asc" ? " selected" : ""}>Oldest first</option>
           <option value="desc"${state.sort === "desc" ? " selected" : ""}>Newest first</option>
@@ -1674,14 +1688,32 @@ function buildFilterTools(host, items, params, onChange) {
       <label class="field toolbar-search"><span class="field-label">Search these issues</span>
         <input id="fQ" class="field-input" type="search" autocomplete="off" placeholder="Series, issue, year, writer, keyword" value="${esc(state.q)}">
       </label>
+      <div class="imp-filter" role="group" aria-label="Importance">
+        <span class="filter-inline-label">Importance</span>
+        <div class="imp-chips">
+          ${imps.map(v => `<button class="imp-chip" type="button" data-imp="${esc(v)}" aria-pressed="${state.imp.includes(v)}">${esc(v)}</button>`).join("")}
+        </div>
+      </div>
+      <button class="btn btn-ghost more-filters-btn" id="moreFiltersBtn" type="button" aria-haspopup="dialog" aria-controls="filterDialog">More filters<span class="more-filters-count" id="moreFiltersCount" hidden></span></button>
       <div class="tb-progress"><span class="progress-track" aria-hidden="true"><i id="tbProgressFill"></i></span><span id="tbProgressLabel"></span></div>
     </div>
-    <div class="filter-panel">
-      <div class="filter-grid">
-        <fieldset class="filter-group"><legend>Importance</legend><div class="check-list">
-          ${IMPORTANCE_ORDER.map(v => `<label class="check-row"><input type="checkbox" value="${esc(v)}" data-imp${state.imp.includes(v) ? " checked" : ""}><span>${esc(v)}</span></label>`).join("")}
-        </div></fieldset>
-        <fieldset class="filter-group"><legend>Era</legend><div class="check-list">
+    <div class="active-filters-bar"><div class="active-filters" id="activeFilters" aria-live="polite"></div></div>`;
+  host.appendChild(wrap);
+
+  filterDialogEl = document.createElement("div");
+  filterDialogEl.className = "filter-dialog";
+  filterDialogEl.id = "filterDialog";
+  filterDialogEl.hidden = true;
+  filterDialogEl.innerHTML = `
+    <div class="filter-dialog-box" role="dialog" aria-modal="true" aria-labelledby="filterDialogTitle" tabindex="-1">
+      <button class="icon-btn dialog-close" id="filterDialogClose" type="button" aria-label="Close filters">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <p class="dialog-kicker">Narrow the reading order</p>
+      <h2 id="filterDialogTitle">More filters</h2>
+      <p class="filter-dialog-lede">Pick an era, a year range, a writer, a series or an event. Results update as you choose.</p>
+      <div class="filter-grid filter-grid--modal">
+        <fieldset class="filter-group filter-group--era"><legend>Era</legend><div class="check-list">
           ${eras.map(v => `<label class="check-row"><input type="checkbox" value="${esc(v)}" data-era${state.era.includes(v) ? " checked" : ""}><span>${esc(eraLabel(v))}</span></label>`).join("")}
         </div></fieldset>
         <div class="filter-col">
@@ -1692,19 +1724,20 @@ function buildFilterTools(host, items, params, onChange) {
             <label class="field"><span class="field-label">To</span><select id="fTo" class="field-select"><option value="">Any</option>${years.map(y => `<option value="${y}"${String(state.to) === String(y) ? " selected" : ""}>${y}</option>`).join("")}</select></label>
           </div>
         </div>
-        <div class="filter-col">
-          <label class="field"><span class="field-label">Writer</span><input id="fWriter" class="field-input" type="search" autocomplete="off" placeholder="Exact writer name" value="${esc(state.writer !== "all" ? state.writer : "")}"></label>
+        <div class="filter-col filter-col--inputs">
+          <label class="field"><span class="field-label">Writer</span><input id="fWriter" class="field-input" type="search" autocomplete="off" placeholder="Part of a writer name" value="${esc(state.writer !== "all" ? state.writer : "")}"></label>
           <label class="field"><span class="field-label">Series</span><input id="fSeries" class="field-input" type="search" autocomplete="off" placeholder="Part of a series name" value="${esc(state.series)}"></label>
-          <label class="field"><span class="field-label">Event</span><input id="fEvent" class="field-input" type="search" autocomplete="off" placeholder="Exact event name" value="${esc(state.event)}"></label>
+          <label class="field"><span class="field-label">Event</span><input id="fEvent" class="field-input" type="search" autocomplete="off" placeholder="Event name" value="${esc(state.event)}"></label>
         </div>
       </div>
-      <div class="filter-actions">
+      <div class="filter-dialog-actions">
         <button class="btn btn-ghost" id="fClear" type="button">Clear filters</button>
-        <div class="active-filters" id="activeFilters" aria-live="polite"></div>
+        <button class="btn btn-primary" id="fDone" type="button">Done</button>
       </div>
     </div>`;
-  host.appendChild(wrap);
+  document.body.appendChild(filterDialogEl);
   wrap.querySelectorAll("select.field-select").forEach(LBSelect.enhance);
+  filterDialogEl.querySelectorAll("select.field-select").forEach(LBSelect.enhance);
   initExpandSearch(wrap.querySelector("#fQ"), wrap.querySelector(".toolbar-search"));
 
   let chipDefs = [];
@@ -1714,6 +1747,7 @@ function buildFilterTools(host, items, params, onChange) {
     if (!btn) return;
     const chip = chipDefs[Number(btn.getAttribute("data-chip"))];
     if (!chip) return;
+    clearTextTimers();
     commit(chip.patch);
     syncControls();
   });
@@ -1724,18 +1758,32 @@ function buildFilterTools(host, items, params, onChange) {
     updateChips();
     onChange(state);
   }
+  function updateMoreCount() {
+    const count = state.era.length
+      + (state.year !== "all" ? 1 : 0)
+      + ((state.from || state.to) ? 1 : 0)
+      + ((state.writer !== "all" && state.writer) ? 1 : 0)
+      + (state.series ? 1 : 0)
+      + (state.event ? 1 : 0);
+    const badge = wrap.querySelector("#moreFiltersCount");
+    const btn = wrap.querySelector("#moreFiltersBtn");
+    if (badge) { badge.hidden = !count; badge.textContent = count ? String(count) : ""; }
+    if (btn) btn.classList.toggle("has-active", count > 0);
+  }
   function syncControls() {
     wrap.querySelector("#fSort").value = state.sort;
-    wrap.querySelectorAll("[data-imp]").forEach(cb => { cb.checked = state.imp.includes(cb.value); });
-    wrap.querySelectorAll("[data-era]").forEach(cb => { cb.checked = state.era.includes(cb.value); });
-    wrap.querySelector("#fYear").value = state.year;
-    wrap.querySelector("#fFrom").value = state.from;
-    wrap.querySelector("#fTo").value = state.to;
-    wrap.querySelector("#fWriter").value = state.writer !== "all" ? state.writer : "";
-    wrap.querySelector("#fSeries").value = state.series;
-    wrap.querySelector("#fEvent").value = state.event;
+    wrap.querySelectorAll("[data-imp]").forEach(cb => { const on = state.imp.includes(cb.getAttribute("data-imp")); cb.setAttribute("aria-pressed", String(on)); });
+    filterDialogEl.querySelectorAll("[data-era]").forEach(cb => { cb.checked = state.era.includes(cb.value); });
+    filterDialogEl.querySelector("#fYear").value = state.year;
+    filterDialogEl.querySelector("#fFrom").value = state.from;
+    filterDialogEl.querySelector("#fTo").value = state.to;
+    filterDialogEl.querySelector("#fWriter").value = state.writer !== "all" ? state.writer : "";
+    filterDialogEl.querySelector("#fSeries").value = state.series;
+    filterDialogEl.querySelector("#fEvent").value = state.event;
     wrap.querySelector("#fQ").value = state.q;
     wrap.querySelectorAll("select.field-select").forEach(LBSelect.refresh);
+    filterDialogEl.querySelectorAll("select.field-select").forEach(LBSelect.refresh);
+    updateMoreCount();
   }
   function updateChips() {
     const chips = [];
@@ -1744,57 +1792,120 @@ function buildFilterTools(host, items, params, onChange) {
     if (state.year !== "all") chips.push({ label: "Year: " + state.year, patch: { year: "all" } });
     if (state.from) chips.push({ label: "From: " + state.from, patch: { from: "" } });
     if (state.to) chips.push({ label: "To: " + state.to, patch: { to: "" } });
-    if (state.writer !== "all") chips.push({ label: "Writer: " + state.writer, patch: { writer: "all" } });
+    if (state.writer !== "all" && state.writer) chips.push({ label: "Writer: " + state.writer, patch: { writer: "all" } });
     if (state.series) chips.push({ label: "Series: " + state.series, patch: { series: "" } });
     if (state.event) chips.push({ label: "Event: " + state.event, patch: { event: "" } });
     if (state.q) chips.push({ label: `Search: "${state.q}"`, patch: { q: "" } });
     if (state.sort === "desc") chips.push({ label: "Sort: newest first", patch: { sort: "asc" } });
     chipDefs = chips;
     activeBox.innerHTML = chips.map((c, i) => `<button class="filter-chip" type="button" data-chip="${i}">${esc(c.label)} <span aria-hidden="true">&times;</span><span class="visually-hidden">Remove filter</span></button>`).join("");
+    updateMoreCount();
+  }
+
+  // Text inputs debounce while typing, then flush at once on change or close.
+  const textTimers = {};
+  const pendingText = {};
+  function clearTextTimers() {
+    Object.keys(textTimers).forEach(k => { clearTimeout(textTimers[k]); textTimers[k] = null; delete pendingText[k]; });
+  }
+  function normText(key, value) {
+    if (key === "q") return value;
+    if (key === "writer") return value.trim() || "all";
+    return value.trim();
+  }
+  function flushField(key, value) {
+    if (textTimers[key]) { clearTimeout(textTimers[key]); textTimers[key] = null; }
+    delete pendingText[key];
+    const norm = normText(key, value);
+    if (state[key] === norm) return;
+    commit({ [key]: norm });
+  }
+  function scheduleField(key, value, delay) {
+    pendingText[key] = value;
+    if (textTimers[key]) clearTimeout(textTimers[key]);
+    textTimers[key] = setTimeout(() => { textTimers[key] = null; delete pendingText[key]; commit({ [key]: normText(key, value) }); }, delay);
+  }
+  function flushPendingText() {
+    const patch = {};
+    Object.keys(pendingText).forEach(key => { patch[key] = normText(key, pendingText[key]); });
+    clearTextTimers();
+    if (Object.keys(patch).length) commit(patch);
   }
 
   wrap.querySelector("#fSort").addEventListener("change", (e) => commit({ sort: e.target.value === "desc" ? "desc" : "asc" }));
-  wrap.querySelectorAll("[data-imp]").forEach(cb => cb.addEventListener("change", () => {
-    commit({ imp: Array.from(wrap.querySelectorAll("[data-imp]:checked")).map(x => x.value) });
+  wrap.querySelectorAll("[data-imp]").forEach(btn => btn.addEventListener("click", () => {
+    const v = btn.getAttribute("data-imp");
+    const next = state.imp.includes(v) ? state.imp.filter(x => x !== v) : state.imp.concat([v]);
+    commit({ imp: next });
+    syncControls();
   }));
-  wrap.querySelectorAll("[data-era]").forEach(cb => cb.addEventListener("change", () => {
-    commit({ era: Array.from(wrap.querySelectorAll("[data-era]:checked")).map(x => x.value) });
+  filterDialogEl.querySelectorAll("[data-era]").forEach(cb => cb.addEventListener("change", () => {
+    commit({ era: Array.from(filterDialogEl.querySelectorAll("[data-era]:checked")).map(x => x.value) });
+    syncControls();
   }));
-  wrap.querySelector("#fYear").addEventListener("change", (e) => commit({ year: e.target.value || "all" }));
-  wrap.querySelector("#fFrom").addEventListener("change", (e) => commit({ from: e.target.value }));
-  wrap.querySelector("#fTo").addEventListener("change", (e) => commit({ to: e.target.value }));
-
-  let qTimer, writerTimer, seriesTimer, eventTimer;
-  wrap.querySelector("#fQ").addEventListener("input", (e) => {
-    clearTimeout(qTimer);
-    const val = e.target.value;
-    qTimer = setTimeout(() => commit({ q: val }), 220);
+  filterDialogEl.querySelector("#fYear").addEventListener("change", (e) => {
+    const y = e.target.value || "all";
+    commit({ year: y, from: y !== "all" ? "" : state.from, to: y !== "all" ? "" : state.to });
+    syncControls();
   });
-  wrap.querySelector("#fWriter").addEventListener("input", (e) => {
-    clearTimeout(writerTimer);
-    const val = e.target.value;
-    writerTimer = setTimeout(() => commit({ writer: val.trim() || "all" }), 260);
+  filterDialogEl.querySelector("#fFrom").addEventListener("change", (e) => {
+    const from = e.target.value || "";
+    let to = state.to;
+    if (from && to && Number(from) > Number(to)) to = from;
+    commit({ from, to, year: "all" });
+    syncControls();
   });
-  wrap.querySelector("#fWriter").addEventListener("change", (e) => commit({ writer: e.target.value.trim() || "all" }));
-  wrap.querySelector("#fSeries").addEventListener("input", (e) => {
-    clearTimeout(seriesTimer);
-    const val = e.target.value;
-    seriesTimer = setTimeout(() => commit({ series: val.trim() }), 260);
+  filterDialogEl.querySelector("#fTo").addEventListener("change", (e) => {
+    const to = e.target.value || "";
+    let from = state.from;
+    if (to && from && Number(to) < Number(from)) from = to;
+    commit({ from, to, year: "all" });
+    syncControls();
   });
-  wrap.querySelector("#fSeries").addEventListener("change", (e) => commit({ series: e.target.value.trim() }));
-  wrap.querySelector("#fEvent").addEventListener("input", (e) => {
-    clearTimeout(eventTimer);
-    const val = e.target.value;
-    eventTimer = setTimeout(() => commit({ event: val.trim() }), 300);
-  });
-  wrap.querySelector("#fEvent").addEventListener("change", (e) => commit({ event: e.target.value.trim() }));
-  wrap.querySelector("#fClear").addEventListener("click", () => {
-    state = { sort: "asc", imp: [], era: [], year: "all", from: "", to: "", writer: "all", series: "", event: "", q: "" };
+  wrap.querySelector("#fQ").addEventListener("input", (e) => scheduleField("q", e.target.value, 220));
+  wrap.querySelector("#fQ").addEventListener("change", (e) => flushField("q", e.target.value));
+  filterDialogEl.querySelector("#fWriter").addEventListener("input", (e) => scheduleField("writer", e.target.value, 260));
+  filterDialogEl.querySelector("#fWriter").addEventListener("change", (e) => flushField("writer", e.target.value));
+  filterDialogEl.querySelector("#fSeries").addEventListener("input", (e) => scheduleField("series", e.target.value, 260));
+  filterDialogEl.querySelector("#fSeries").addEventListener("change", (e) => flushField("series", e.target.value));
+  filterDialogEl.querySelector("#fEvent").addEventListener("input", (e) => scheduleField("event", e.target.value, 300));
+  filterDialogEl.querySelector("#fEvent").addEventListener("change", (e) => flushField("event", e.target.value));
+  filterDialogEl.querySelector("#fClear").addEventListener("click", () => {
+    clearTextTimers();
+    state = { sort: state.sort, imp: [], era: [], year: "all", from: "", to: "", writer: "all", series: "", event: "", q: "" };
     writeFiltersToURL(state);
     syncControls();
     updateChips();
     onChange(state);
   });
+
+  let filterTrigger = null;
+  function openFilterDialog() {
+    if (!filterDialogEl) return;
+    filterTrigger = wrap.querySelector("#moreFiltersBtn") || document.activeElement;
+    cancelClose(filterDialogEl);
+    filterDialogEl.hidden = false;
+    originFrom(filterDialogEl.querySelector(".filter-dialog-box"), filterTrigger, "50% 0");
+    pushOverlay(filterDialogEl);
+    syncControls();
+    setTimeout(() => {
+      const first = filterDialogEl.querySelector(".lb-select-btn") || filterDialogEl.querySelector("input, button");
+      if (first && filterDialogEl && !filterDialogEl.hidden) first.focus();
+    }, 40);
+  }
+  function closeFilterDialog() {
+    if (!filterDialogEl || filterDialogEl.hidden || filterDialogEl.classList.contains("is-closing")) return;
+    filterDialogEl.querySelectorAll(".lb-select.is-open").forEach(el => { if (el._lbClose) el._lbClose(); });
+    flushPendingText();
+    popOverlay(filterDialogEl);
+    if (filterTrigger && document.contains(filterTrigger) && filterTrigger.focus) filterTrigger.focus();
+    animateClose(filterDialogEl, () => { if (filterDialogEl) filterDialogEl.hidden = true; });
+  }
+  wrap.querySelector("#moreFiltersBtn").addEventListener("click", openFilterDialog);
+  filterDialogEl.querySelector("#filterDialogClose").addEventListener("click", closeFilterDialog);
+  filterDialogEl.querySelector("#fDone").addEventListener("click", closeFilterDialog);
+  filterDialogEl.addEventListener("click", (e) => { if (e.target === filterDialogEl) closeFilterDialog(); });
+  filterDialogEl._lbClose = closeFilterDialog;
 
   function setProgress(filtered) {
     currentProgressEls = {
@@ -1806,7 +1917,8 @@ function buildFilterTools(host, items, params, onChange) {
   }
 
   updateChips();
-  return { wrap, setProgress };
+  syncControls();
+  return { wrap, setProgress, closeDialog: closeFilterDialog };
 }
 
 // ---------- Issue rows + paged issue browser ----------
@@ -1860,7 +1972,6 @@ function mountIssueBrowser(host, opts) {
     view.page = 1;
     applyView();
     drawBrowser();
-    focusResultsTop();
   });
   const listHost = document.createElement("div");
   listHost.className = "issue-browser";
@@ -2208,14 +2319,13 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="beginH">
-      <h2 class="section-title" id="beginH"><span class="section-num">01</span> Where to begin</h2>
+      <h2 class="section-title" id="beginH">Where to begin</h2>
       <div class="card-grid card-grid--guides">
         ${guideCards.map((g, i) => `<a class="start-card start-card--guide tilt-card" href="${g.href}" data-link>
-          <span class="start-card-cover" aria-hidden="true"><span class="mini-cover mini-cover--guide cv-${(i + 2) % 6}">
-            <span class="mini-cover-top"><span class="mini-cover-pub">Guide</span><span class="mini-cover-tag">0${i + 1}</span></span>
-            <span class="mini-cover-art"><span class="mini-cover-initial">0${i + 1}</span><span class="mini-cover-dot"></span></span>
-            <span class="mini-cover-name">${esc(g.name)}</span>
-            <span class="mini-cover-foot"><span>The Long Box</span><span>&rarr;</span></span>
+          <span class="start-card-cover" aria-hidden="true"><span class="guide-cover cv-${(i + 2) % 6}">
+            <span class="guide-cover-top"><span class="guide-cover-pub">Guide</span></span>
+            <span class="guide-cover-name">${esc(g.name)}</span>
+            <span class="guide-cover-foot"><span>The Long Box</span><span>&rarr;</span></span>
           </span></span>
           <span class="start-card-body"><span class="start-card-name">${esc(g.name)}</span><span class="start-card-meta">${esc(g.meta)}</span></span>
         </a>`).join("")}
@@ -2223,7 +2333,7 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="startShelfH">
-      <h2 class="section-title" id="startShelfH"><span class="section-num">02</span> Start here</h2>
+      <h2 class="section-title" id="startShelfH">Start here</h2>
       <p class="section-note">Six first issues that open a door into the universe. Pick one cover, open the issue, and read forward at your own pace.</p>
       <div class="shelf-grid shelf-grid--six">
         ${startPicks.map((p, i) => {
@@ -2241,7 +2351,7 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="popularH">
-      <h2 class="section-title" id="popularH"><span class="section-num">03</span> Popular series</h2>
+      <h2 class="section-title" id="popularH">Popular series</h2>
       <p class="section-note">The six biggest series in the archive by issue count. Open a cover to see the full run, from its first issue to its last.</p>
       <div class="popular-grid">
         ${topSeries.map((s, i) => shelfCardHTML({
@@ -2256,7 +2366,7 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="seriesH">
-      <h2 class="section-title" id="seriesH"><span class="section-num">04</span> Start a series</h2>
+      <h2 class="section-title" id="seriesH">Start a series</h2>
       <div class="card-grid">
         ${FLAGSHIP.map(name => {
           const m = SERIES_META[name];
@@ -2270,7 +2380,7 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="modernH">
-      <h2 class="section-title" id="modernH"><span class="section-num">05</span> Modern Age picks</h2>
+      <h2 class="section-title" id="modernH">Modern Age picks</h2>
       <p class="section-note">Long runs that began between 1991 and 2016, when the Modern Age line took shape. Each cover opens a full series to follow.</p>
       <div class="shelf-grid shelf-grid--five">
         ${modernPicks.map((s, i) => shelfCardHTML({
@@ -2284,7 +2394,7 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="latestH">
-      <h2 class="section-title" id="latestH"><span class="section-num">06</span> Latest additions</h2>
+      <h2 class="section-title" id="latestH">Latest additions</h2>
       <p class="section-note">The newest cover dates in the archive, loaded from the issue files.</p>
       <div class="popular-grid latest-grid" id="latestShelf" aria-busy="true">
         ${Array.from({ length: 6 }, () => `<div class="sk-card" aria-hidden="true"><span class="sk-block"></span><span class="sk-block"></span></div>`).join("")}
@@ -2292,7 +2402,7 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="decadeSeriesH">
-      <h2 class="section-title" id="decadeSeriesH"><span class="section-num">07</span> Biggest series by decade</h2>
+      <h2 class="section-title" id="decadeSeriesH">Biggest series by decade</h2>
       <p class="section-note">The five biggest series that began in each decade, from the 1960s to the 2020s.</p>
       <div class="decade-shelves">
         ${decadeRows.map(({ d, picks }, ri) => `
@@ -2315,7 +2425,7 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="erasH">
-      <h2 class="section-title" id="erasH"><span class="section-num">08</span> The eras</h2>
+      <h2 class="section-title" id="erasH">The eras</h2>
       <p class="section-note">Five eras, from the Silver Age to the New Era. Each band opens that era in the full comic reading order.</p>
       <div class="era-list">
         ${MANIFEST.eras.map(e => {
@@ -2331,7 +2441,7 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="yearH">
-      <h2 class="section-title" id="yearH"><span class="section-num">09</span> Browse by year</h2>
+      <h2 class="section-title" id="yearH">Browse by year</h2>
       <div class="year-grid year-grid--desktop">
         ${years.map(y => `<a class="year-chip" href="/all?year=${y}" data-link><span>${y}</span></a>`).join("")}
       </div>
@@ -2339,7 +2449,7 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="guidesH">
-      <h2 class="section-title" id="guidesH"><span class="section-num">10</span> Big guides</h2>
+      <h2 class="section-title" id="guidesH">Big guides</h2>
       <nav class="guide-strip" aria-label="Big guides">
         <a href="/start" data-link>Start here <span aria-hidden="true">&rarr;</span></a>
         <a href="/creators" data-link>Creators <span aria-hidden="true">&rarr;</span></a>
@@ -2350,7 +2460,7 @@ function renderExplore() {
     </section>
 
     <section class="section" aria-labelledby="quickH">
-      <h2 class="section-title" id="quickH"><span class="section-num">11</span> More from the archive</h2>
+      <h2 class="section-title" id="quickH">More from the archive</h2>
       <div class="quick-links">
         <a class="quick-link" href="/all" data-link>Full reading order</a>
         <a class="quick-link" href="/all?imp=Essential" data-link>Essentials only</a>
@@ -4025,6 +4135,11 @@ function hideModalForRoute() {
     modalRandomMode = false;
     popOverlay(modalOverlay);
   }
+  if (filterDialogEl && !filterDialogEl.hidden) {
+    cancelClose(filterDialogEl);
+    filterDialogEl.hidden = true;
+    popOverlay(filterDialogEl);
+  }
 }
 function route() {
   const token = ++routeToken;
@@ -4180,6 +4295,7 @@ function initEvents() {
     if (!top) return;
     if (e.key === "Escape") {
       if (top === listDialogEl) { e.preventDefault(); closeListDialog(); }
+      else if (top === filterDialogEl) { e.preventDefault(); if (filterDialogEl._lbClose) filterDialogEl._lbClose(); }
       else if (top === cmdkEl) { e.preventDefault(); closeCommandBox(); }
       else if (top === modalOverlay) { e.preventDefault(); closeModalToBase(); }
       else if (top === siteDrawer) { e.preventDefault(); closeDrawer(); }
@@ -4194,7 +4310,7 @@ function initEvents() {
     if (e.key === "Tab") {
       const container = top === modalOverlay ? issueDialog
         : top === siteDrawer ? siteDrawer
-        : (top.querySelector(".cmdk-box") || top.querySelector(".list-dialog-box") || top);
+        : (top.querySelector(".cmdk-box") || top.querySelector(".list-dialog-box") || top.querySelector(".filter-dialog-box") || top);
       trapTab(e, container);
     }
   });
