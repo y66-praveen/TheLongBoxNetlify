@@ -38,6 +38,7 @@ const ENRICH = (typeof ENRICHMENT !== "undefined") ? ENRICHMENT : {};
 const LB_META = window.LONGBOX_META || null;
 
 let MANIFEST = null;
+let COVERS = null;
 let seriesNames = [];
 const SERIES_META = {};
 const seriesToSlug = {};
@@ -370,6 +371,32 @@ function monthShort(d) {
 }
 
 // ---------- Official read and buy links ----------
+// ---------- Real series covers and Marvel series links (data/covers.json) ----------
+function coverEntryFor(seriesName) {
+  if (!COVERS || !COVERS.series) return null;
+  const slug = seriesToSlug[seriesName] || slugify(seriesName);
+  const entry = COVERS.series[slug];
+  return entry && typeof entry === "object" ? entry : null;
+}
+function realSeriesCover(seriesName) {
+  const entry = coverEntryFor(seriesName);
+  const url = entry && typeof entry.c === "string" ? entry.c.trim() : "";
+  return /^https:\/\/cdn\.marvel\.com\//.test(url) ? url : "";
+}
+function marvelSeriesUrl(seriesName) {
+  const entry = coverEntryFor(seriesName);
+  const url = entry && typeof entry.m === "string" ? entry.m.trim() : "";
+  return /^https:\/\/www\.marvel\.com\/comics\/series\//.test(url) ? url : "";
+}
+let COVERS_PROMISE = null;
+function loadCovers() {
+  if (!COVERS_PROMISE) {
+    COVERS_PROMISE = LongBoxData.getCovers()
+      .then(payload => { COVERS = payload && payload.series ? payload : { series: {} }; return COVERS; })
+      .catch(() => { COVERS_PROMISE = null; COVERS = { series: {} }; return COVERS; });
+  }
+  return COVERS_PROMISE;
+}
 function marvelSearchUrl(query) {
   return "https://www.marvel.com/search?content_type=comics&query=" + encodeURIComponent(query);
 }
@@ -381,8 +408,9 @@ function amazonSearchUrl(query) {
 function readBuyHTML(seriesName, issue) {
   const marvelQuery = issue != null ? seriesName + " " + issue : seriesName;
   const amazonQuery = issue != null ? seriesName + " #" + issue + " comic" : seriesName + " comic";
+  const marvelHref = marvelSeriesUrl(seriesName) || marvelSearchUrl(marvelQuery);
   return `<div class="read-buy">
-    <a class="btn btn-primary read-buy-marvel" href="${esc(marvelSearchUrl(marvelQuery))}" target="_blank" rel="noopener">Read on Marvel</a>
+    <a class="btn btn-primary read-buy-marvel" href="${esc(marvelHref)}" target="_blank" rel="noopener">Read on Marvel</a>
     <a class="btn btn-ghost read-buy-amazon" href="${esc(amazonSearchUrl(amazonQuery))}" target="_blank" rel="noopener">Buy on Amazon</a>
   </div>`;
 }
@@ -432,7 +460,9 @@ function typeCoverInnerHTML(seriesName, parts) {
 function miniCoverHTML(name, opts) {
   opts = opts || {};
   const parts = typeCoverParts(name, opts);
-  return `<span class="type-cover type-cover--card ${parts.tone}" aria-hidden="true"><span class="type-cover-glyph">${esc(parts.initial)}</span>${typeCoverInnerHTML(name, parts)}</span>`;
+  const realUrl = opts.seriesCard ? realSeriesCover(name) : "";
+  const realImg = realUrl ? `<img class="type-cover-img" src="${esc(realUrl)}" alt="" loading="lazy" decoding="async">` : "";
+  return `<span class="type-cover type-cover--card${realUrl ? " has-real-cover" : ""} ${parts.tone}" aria-hidden="true">${realImg}<span class="type-cover-glyph">${esc(parts.initial)}</span>${typeCoverInnerHTML(name, parts)}</span>`;
 }
 // The large designed type cover on issue and series detail pages.
 function typeCoverHTML(seriesName, opts) {
@@ -447,6 +477,18 @@ function typeCoverHTML(seriesName, opts) {
   return `<div class="comic-cover type-cover ${parts.tone}" data-initial="${esc(parts.initial)}" role="img" aria-label="Type cover for ${esc(label)}. Publisher ${esc(PUBLISHER_NAME)}. First year ${esc(parts.firstYear)}. ${esc(parts.eraText)}.">${typeCoverInnerHTML(seriesName, parts)}</div>`;
 }
 
+// Series page cover slot: real cover in the same frame when covers.json has one.
+// The Fraunces type cover stays in place as the fallback.
+function seriesCoverHTML(seriesName, opts) {
+  opts = opts || {};
+  const realUrl = realSeriesCover(seriesName);
+  if (!realUrl) return typeCoverHTML(seriesName, opts);
+  const parts = typeCoverParts(seriesName, { ...opts, eraLabel: true });
+  return `<div class="comic-cover comic-cover--real">
+    <img class="comic-cover-img" src="${esc(realUrl)}" alt="Cover of ${esc(seriesName)}" loading="lazy" decoding="async">
+    <div class="type-cover comic-cover-fallback ${parts.tone}" data-initial="${esc(parts.initial)}" role="img" aria-label="Type cover for ${esc(seriesName)}. Publisher ${esc(PUBLISHER_NAME)}. First year ${esc(parts.firstYear)}. ${esc(parts.eraText)}." hidden>${typeCoverInnerHTML(seriesName, parts)}</div>
+  </div>`;
+}
 // Related series by shared writers, written by tools/build-routes.mjs to
 // /related.json. Only series and comic pages fetch it, after the page is up.
 let RELATED_PROMISE = null;
@@ -494,7 +536,7 @@ function renderRelatedBlock(host, seriesName, items, currentItem) {
       if (!relMeta) return "";
       const writers = entry[2] || [];
       return `<a class="related-card" href="/series/${relMeta.slug}" data-link>
-        <span class="related-cover">${miniCoverHTML(relMeta.name, { year: relMeta.first && relMeta.first.y, tag: "Series" })}</span>
+        <span class="related-cover">${miniCoverHTML(relMeta.name, { year: relMeta.first && relMeta.first.y, tag: "Series", seriesCard: true })}</span>
         <span class="related-card-body">
           <span class="related-card-name">${esc(relMeta.name)}</span>
           <span class="related-card-meta">${num(relMeta.count)} issue${relMeta.count === 1 ? "" : "s"} &middot; ${esc(relMeta.first.y)}&ndash;${esc(relMeta.last.y)}</span>
@@ -2216,7 +2258,7 @@ function renderExplore() {
   const heroShelf = FLAGSHIP.slice(0, 4).map((name, i) => {
     const m = SERIES_META[name];
     return `<a class="hero-cover" href="/series/${m.slug}" data-link style="--i:${i}">
-      <span class="hero-cover-art">${miniCoverHTML(name, { year: m.first.y, tag: "Series" })}</span>
+      <span class="hero-cover-art">${miniCoverHTML(name, { year: m.first.y, tag: "Series", seriesCard: true })}</span>
       <span class="hero-cover-info"><span class="hero-cover-name">${esc(name)}</span><span class="hero-cover-meta">${num(m.count)} issues &middot; ${m.first.y}&ndash;${m.last.y}</span></span>
     </a>`;
   }).join("");
@@ -2320,7 +2362,7 @@ function renderExplore() {
           href: "/series/" + s.slug,
           name: s.name,
           meta: `${num(s.count)} issues &middot; ${esc(s.first.y)}&ndash;${esc(s.last.y)}`,
-          cover: miniCoverHTML(s.name, { year: s.first.y, tag: "Series", tone: [1, 5, 3, 0, 2, 4][i % 6] }),
+          cover: miniCoverHTML(s.name, { year: s.first.y, tag: "Series", tone: [1, 5, 3, 0, 2, 4][i % 6], seriesCard: true }),
           i,
         })).join("")}
       </div>
@@ -2333,7 +2375,7 @@ function renderExplore() {
         ${FLAGSHIP.map(name => {
           const m = SERIES_META[name];
           return `<a class="start-card start-card--series" href="/series/${m.slug}" data-link>
-            <span class="start-card-cover" aria-hidden="true">${miniCoverHTML(name, { year: m.first.y, tag: "Series" })}</span>
+            <span class="start-card-cover" aria-hidden="true">${miniCoverHTML(name, { year: m.first.y, tag: "Series", seriesCard: true })}</span>
             <span class="start-card-body"><span class="start-card-name">${esc(name)}</span><span class="start-card-meta">${num(m.count)} issues &middot; ${m.first.y}&ndash;${m.last.y}</span></span>
           </a>`;
         }).join("")}
@@ -2349,7 +2391,7 @@ function renderExplore() {
           href: "/series/" + s.slug,
           name: s.name,
           meta: `${num(s.count)} issues &middot; started ${esc(s.first.y)}`,
-          cover: miniCoverHTML(s.name, { year: s.first.y, tag: "Series", tone: (i + 2) % 6 }),
+          cover: miniCoverHTML(s.name, { year: s.first.y, tag: "Series", tone: (i + 2) % 6, seriesCard: true }),
           i,
         })).join("")}
       </div>
@@ -2378,7 +2420,7 @@ function renderExplore() {
                 href: "/series/" + s.slug,
                 name: s.name,
                 meta: `${num(s.count)} issues &middot; ${esc(s.first.y)}&ndash;${esc(s.last.y)}`,
-                cover: miniCoverHTML(s.name, { year: s.first.y, tag: "Series", tone: (i + ri + 1) % 6 }),
+                cover: miniCoverHTML(s.name, { year: s.first.y, tag: "Series", tone: (i + ri + 1) % 6, seriesCard: true }),
                 i,
               })).join("")}
             </div>
@@ -2817,7 +2859,7 @@ function renderSeries(name, modalIssue, params, token) {
     pageArea.innerHTML = `
       <header class="page-head page-head--rich">
         <div class="comic-hero series-hero">
-          ${typeCoverHTML(name, { era: eraList.length ? eraLabel(eraList[0]) : (meta.era ? eraLabel(meta.era) : ""), year: meta.first.y })}
+          ${seriesCoverHTML(name, { era: eraList.length ? eraLabel(eraList[0]) : (meta.era ? eraLabel(meta.era) : ""), year: meta.first.y })}
           <div class="comic-info">
             <p class="page-kicker">${esc(eraList.map(eraLabel).join(" \u00b7 "))}</p>
             <h1 class="page-title">${esc(name)}</h1>
@@ -4126,7 +4168,9 @@ function route() {
   };
   currentSeriesProgress = null;
   currentProgressEls = null;
-  if (r.name === "explore") renderExplore();
+  const dispatch = () => {
+    if (token !== routeToken) return;
+    if (r.name === "explore") renderExplore();
   else if (r.name === "browse") renderBrowse();
   else if (r.name === "all") renderAll(r.params, r.deep || null, token).catch(fail);
   else if (r.name === "about") renderAbout();
@@ -4143,10 +4187,36 @@ function route() {
   else if (r.name === "series") renderSeries(r.seriesName, null, r.params, token).catch(fail);
   else if (r.name === "comic") renderComic(r.seriesName, r.issue, token).catch(fail);
   else renderNotFound();
+  };
+  // Pages with series cards or Read on Marvel links wait for covers.json (one fetch).
+  if (r.name === "explore" || r.name === "browse" || r.name === "all" || r.name === "series" || r.name === "comic") {
+    loadCovers().then(dispatch);
+  } else {
+    dispatch();
+  }
+
 }
 
 // ---------- Event wiring ----------
 function initEvents() {
+  // Real cover image fallback: if a Marvel image fails, show the Fraunces card.
+  window.addEventListener("error", (e) => {
+    const img = e.target;
+    if (!img || img.tagName !== "IMG") return;
+    if (img.classList.contains("type-cover-img")) {
+      const host = img.closest(".has-real-cover");
+      img.remove();
+      if (host) host.classList.remove("has-real-cover");
+    } else if (img.classList.contains("comic-cover-img")) {
+      const host = img.closest(".comic-cover--real");
+      if (host) {
+        img.remove();
+        const fallback = host.querySelector(".comic-cover-fallback");
+        if (fallback) fallback.hidden = false;
+        host.classList.remove("comic-cover--real");
+      }
+    }
+  }, true);
   initCommandPalette();
   initListDialog();
   initMagnetic();

@@ -443,6 +443,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22), inset 0 0 0 4px rgba(0, 0, 0, 0.12), var(--cover-shadow);
 }
 .type-cover.type-cover--card::before { border-radius: inherit; }
+/* Real Marvel cover fills the 2:3 card frame; the type cover beneath stays as fallback. */
+.type-cover--card .type-cover-img { position: absolute; inset: 0; z-index: 2; display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .type-cover.type-cover--card::after { content: none; }
 .type-cover--card .type-cover-glyph {
   position: absolute; right: -7%; bottom: 3%; z-index: -1; pointer-events: none;
@@ -1287,6 +1289,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .comic-cover { width: 100%; max-width: 340px; position: relative; }
 .comic-cover::before { content: ""; position: absolute; inset: 8% -18% -6% -12%; z-index: -1; pointer-events: none; background: radial-gradient(closest-side, var(--glow-a), transparent 76%); opacity: 0.75; }
 .comic-cover-img { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--rule-strong); background: var(--panel-2); box-shadow: var(--cover-shadow); }
+.comic-cover--real .comic-cover-img { display: block; aspect-ratio: 2 / 3; height: auto; object-fit: cover; }
 .type-cover {
   position: relative; display: flex; flex-direction: column; aspect-ratio: 2 / 3; padding: 20px 20px 18px;
   color: var(--cv-text, #fff8e8);
