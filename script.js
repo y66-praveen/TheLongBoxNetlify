@@ -383,6 +383,11 @@ function realSeriesCover(seriesName) {
   const url = entry && typeof entry.c === "string" ? entry.c.trim() : "";
   return /^https:\/\/cdn\.marvel\.com\//.test(url) ? url : "";
 }
+// Square (450x450) covers marked "sq": show the whole image inside the frame.
+function squareSeriesCover(seriesName) {
+  const entry = coverEntryFor(seriesName);
+  return !!(entry && entry.sq);
+}
 function marvelSeriesUrl(seriesName) {
   const entry = coverEntryFor(seriesName);
   const url = entry && typeof entry.m === "string" ? entry.m.trim() : "";
@@ -461,7 +466,8 @@ function miniCoverHTML(name, opts) {
   opts = opts || {};
   const parts = typeCoverParts(name, opts);
   const realUrl = opts.seriesCard ? realSeriesCover(name) : "";
-  const realImg = realUrl ? `<img class="type-cover-img" src="${esc(realUrl)}" alt="" loading="lazy" decoding="async">` : "";
+  const sq = realUrl && squareSeriesCover(name);
+  const realImg = realUrl ? `<img class="type-cover-img${sq ? " cover-sq" : ""}" src="${esc(realUrl)}" alt="" loading="lazy" decoding="async">` : "";
   return `<span class="type-cover type-cover--card${realUrl ? " has-real-cover" : ""} ${parts.tone}" aria-hidden="true">${realImg}<span class="type-cover-glyph">${esc(parts.initial)}</span>${typeCoverInnerHTML(name, parts)}</span>`;
 }
 // The large designed type cover on issue and series detail pages.
@@ -483,9 +489,10 @@ function seriesCoverHTML(seriesName, opts) {
   opts = opts || {};
   const realUrl = realSeriesCover(seriesName);
   if (!realUrl) return typeCoverHTML(seriesName, opts);
+  const sq = squareSeriesCover(seriesName);
   const parts = typeCoverParts(seriesName, { ...opts, eraLabel: true });
-  return `<div class="comic-cover comic-cover--real">
-    <img class="comic-cover-img" src="${esc(realUrl)}" alt="Cover of ${esc(seriesName)}" loading="lazy" decoding="async">
+  return `<div class="comic-cover comic-cover--real${sq ? " comic-cover--sq" : ""}">
+    <img class="comic-cover-img${sq ? " cover-sq" : ""}" src="${esc(realUrl)}" alt="Cover of ${esc(seriesName)}" loading="lazy" decoding="async">
     <div class="type-cover comic-cover-fallback ${parts.tone}" data-initial="${esc(parts.initial)}" role="img" aria-label="Type cover for ${esc(seriesName)}. Publisher ${esc(PUBLISHER_NAME)}. First year ${esc(parts.firstYear)}. ${esc(parts.eraText)}." hidden>${typeCoverInnerHTML(seriesName, parts)}</div>
   </div>`;
 }

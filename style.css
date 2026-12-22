@@ -42,6 +42,7 @@
   --glow-c: rgba(73, 88, 220, 0.17);
   --shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
   --cover-shadow: 0 22px 40px rgba(0, 0, 0, 0.5);
+  --sq-fill: linear-gradient(180deg, #2c2018 0%, #1c1410 55%, #130f0d 100%);
   --imp-major: #f3b45c;
   --imp-rec: #7fc8a0;
   --imp-semi: #8fb7e8;
@@ -91,6 +92,7 @@
   --glow-c: rgba(140, 120, 80, 0.13);
   --shadow: 6px 6px 0 rgba(27, 23, 18, 0.14), 0 24px 50px rgba(60, 40, 20, 0.16);
   --cover-shadow: 5px 5px 0 rgba(27, 23, 18, 0.2), 0 18px 30px rgba(60, 40, 20, 0.18);
+  --sq-fill: linear-gradient(180deg, #f6eedb 0%, #eadcc0 100%);
   --imp-major: #7a5200;
   --imp-rec: #1f6b45;
   --imp-semi: #2c5a8c;
@@ -445,6 +447,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .type-cover.type-cover--card::before { border-radius: inherit; }
 /* Real Marvel cover fills the 2:3 card frame; the type cover beneath stays as fallback. */
 .type-cover--card .type-cover-img { position: absolute; inset: 0; z-index: 2; display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+/* Square (sq) covers: show the whole image; the frame keeps its size and the bands take a soft tint. */
+.type-cover--card .type-cover-img.cover-sq,
+.comic-cover--real .comic-cover-img.cover-sq { object-fit: contain; background: var(--sq-fill); }
 .type-cover.type-cover--card::after { content: none; }
 .type-cover--card .type-cover-glyph {
   position: absolute; right: -7%; bottom: 3%; z-index: -1; pointer-events: none;
@@ -484,8 +489,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* ---------- Home hero ---------- */
 .hero {
   position: relative; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(320px, 0.9fr);
-  gap: clamp(32px, 5vw, 72px); align-items: center;
-  padding: clamp(52px, 7vw, 92px) 0 20px;
+  gap: clamp(32px, 5vw, 72px); align-items: start;
+  padding: clamp(36px, 3vw, 44px) 0 20px;
 }
 .hero-copy { min-width: 0; }
 .hero-copy > * { animation: lbRise 680ms var(--lb-ease) backwards; }
