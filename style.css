@@ -713,33 +713,40 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* A repeating hand-placed pose per column: a slight turn, lean and stagger. */
 :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n+1) {
-  --rx: 2.1deg; --ry: -4.6deg; --rz: -1.3deg; --px: 2px; --py: 2px; --sc: 1.028; --z: 2;
+  --rx: 2.4deg; --ry: -5.8deg; --rz: -1.5deg; --px: 3px; --py: 2px; --sc: 1.028; --z: 2;
 }
 :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n+2) {
-  --rx: -1.8deg; --ry: 4.2deg; --rz: 1.1deg; --px: -3px; --py: -2px; --sc: 1.036; --z: 3;
+  --rx: -2.1deg; --ry: 5.4deg; --rz: 1.3deg; --px: -4px; --py: -2px; --sc: 1.036; --z: 3;
 }
 :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n+3) {
-  --rx: 2.6deg; --ry: -3.6deg; --rz: -0.9deg; --px: 1px; --py: 3px; --sc: 1.024; --z: 1;
+  --rx: 2.9deg; --ry: -4.6deg; --rz: -1.1deg; --px: 2px; --py: 3px; --sc: 1.024; --z: 1;
 }
 :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n+4) {
-  --rx: -2.2deg; --ry: 5deg; --rz: 1.5deg; --px: -2px; --py: 1px; --sc: 1.034; --z: 2;
+  --rx: -2.5deg; --ry: 6.2deg; --rz: 1.8deg; --px: -3px; --py: 1px; --sc: 1.034; --z: 2;
 }
 :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n+5) {
-  --rx: 1.8deg; --ry: -4deg; --rz: 0.8deg; --px: 3px; --py: -3px; --sc: 1.026; --z: 1;
+  --rx: 2.1deg; --ry: -5.2deg; --rz: 1deg; --px: 4px; --py: -3px; --sc: 1.026; --z: 1;
 }
 :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n) {
-  --rx: -2.5deg; --ry: 3.6deg; --rz: -1.3deg; --px: -1px; --py: 3px; --sc: 1.032; --z: 2;
+  --rx: -2.8deg; --ry: 4.6deg; --rz: -1.5deg; --px: -2px; --py: 3px; --sc: 1.032; --z: 2;
 }
 
-/* Lift and straighten on pointer, press or keyboard focus. */
+/* Rows that show only two cards stay straight: the desktop hero shelf
+   (two across above 1000px) and the prev/next cards. */
+.hero-cover.tilt-card.tilt-card,
+.nextprev-card.tilt-card.tilt-card {
+  --rx: 0deg; --ry: 0deg; --rz: 0deg; --px: 0px; --py: 0px; --sc: 1; --z: 1;
+}
+
+/* Lift, straighten fully and deepen the shadow on pointer, press or focus. */
 @media (hover: hover) and (pointer: fine) {
   :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:hover {
-    --rx: 0deg; --ry: 0deg; --rz: 0deg; --px: 0px; --py: -7px; --sc: 1.045; --z: 12;
+    --rx: 0deg; --ry: 0deg; --rz: 0deg; --px: 0px; --py: -11px; --sc: 1.065; --z: 12;
   }
 }
 :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card.tilt-card:focus-visible,
 :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card.tilt-card.is-pressed {
-  --rx: 0deg; --ry: 0deg; --rz: 0deg; --px: 0px; --py: -7px; --sc: 1.045; --z: 12;
+  --rx: 0deg; --ry: 0deg; --rz: 0deg; --px: 0px; --py: -11px; --sc: 1.065; --z: 12;
 }
 
 /* Soft shadow under every cover so the slight overlap reads as depth. */
@@ -752,14 +759,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 @media (hover: hover) and (pointer: fine) {
   :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:hover :is(.hero-cover-art, .start-card-cover, .shelf-card-art, .related-cover, .nextprev-cover) {
-    filter: drop-shadow(0 20px 16px rgba(0, 0, 0, 0.48));
+    filter: drop-shadow(0 26px 22px rgba(0, 0, 0, 0.58));
   }
   [data-theme="light"] :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:hover :is(.hero-cover-art, .start-card-cover, .shelf-card-art, .related-cover, .nextprev-cover) {
-    filter: drop-shadow(0 18px 14px rgba(60, 40, 20, 0.34));
+    filter: drop-shadow(0 22px 18px rgba(60, 40, 20, 0.42));
   }
 }
 :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:is(:focus-visible, .is-pressed) :is(.hero-cover-art, .start-card-cover, .shelf-card-art, .related-cover, .nextprev-cover) {
-  filter: drop-shadow(0 20px 16px rgba(0, 0, 0, 0.48));
+  filter: drop-shadow(0 26px 22px rgba(0, 0, 0, 0.58));
 }
 [data-theme="light"] :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:is(:focus-visible, .is-pressed) :is(.hero-cover-art, .start-card-cover, .shelf-card-art, .related-cover, .nextprev-cover) {
   filter: drop-shadow(0 18px 14px rgba(60, 40, 20, 0.34));
@@ -1704,25 +1711,40 @@ button, input, select, textarea { font: inherit; color: inherit; }
   .nextprev { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* Phone: softer static tilt so reading and swiping stay easy. */
-@media (max-width: 760px) and (hover: none), (max-width: 760px) and (pointer: coarse) {
-  :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n+1) {
-    --rx: 1.1deg; --ry: -2.1deg; --rz: -0.55deg; --px: 1px; --py: 1px; --sc: 1.018; --z: 2;
+/* Tablet and narrow rows (761px to 1000px): the hero shelf shows four across
+   here, so its cards lean with the other multi-card rows. Rows of two cards
+   (prev/next, and the phone grids below) stay straight. */
+@media (min-width: 761px) and (max-width: 1000px) {
+  :is(.hero-cover, .start-card, .shelf-card, .related-card).tilt-card:nth-child(6n+1) {
+    --rx: 2.4deg; --ry: -5.8deg; --rz: -1.5deg; --px: 3px; --py: 2px; --sc: 1.028; --z: 2;
   }
-  :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n+2) {
-    --rx: -0.9deg; --ry: 2deg; --rz: 0.5deg; --px: -1.5px; --py: -1px; --sc: 1.022; --z: 3;
+  :is(.hero-cover, .start-card, .shelf-card, .related-card).tilt-card:nth-child(6n+2) {
+    --rx: -2.1deg; --ry: 5.4deg; --rz: 1.3deg; --px: -4px; --py: -2px; --sc: 1.036; --z: 3;
   }
-  :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n+3) {
-    --rx: 1.3deg; --ry: -1.8deg; --rz: -0.4deg; --px: 1px; --py: 1.5px; --sc: 1.016; --z: 1;
+  :is(.hero-cover, .start-card, .shelf-card, .related-card).tilt-card:nth-child(6n+3) {
+    --rx: 2.9deg; --ry: -4.6deg; --rz: -1.1deg; --px: 2px; --py: 3px; --sc: 1.024; --z: 1;
   }
-  :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n+4) {
-    --rx: -1.1deg; --ry: 2.3deg; --rz: 0.65deg; --px: -1px; --py: 0.5px; --sc: 1.02; --z: 2;
+  :is(.hero-cover, .start-card, .shelf-card, .related-card).tilt-card:nth-child(6n+4) {
+    --rx: -2.5deg; --ry: 6.2deg; --rz: 1.8deg; --px: -3px; --py: 1px; --sc: 1.034; --z: 2;
   }
-  :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n+5) {
-    --rx: 0.9deg; --ry: -1.9deg; --rz: 0.35deg; --px: 1.5px; --py: -1px; --sc: 1.017; --z: 1;
+  :is(.hero-cover, .start-card, .shelf-card, .related-card).tilt-card:nth-child(6n+5) {
+    --rx: 2.1deg; --ry: -5.2deg; --rz: 1deg; --px: 4px; --py: -3px; --sc: 1.026; --z: 1;
   }
-  :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card:nth-child(6n) {
-    --rx: -1.2deg; --ry: 1.7deg; --rz: -0.55deg; --px: -1px; --py: 1.5px; --sc: 1.02; --z: 2;
+  :is(.hero-cover, .start-card, .shelf-card, .related-card).tilt-card:nth-child(6n) {
+    --rx: -2.8deg; --ry: 4.6deg; --rz: -1.5deg; --px: -2px; --py: 3px; --sc: 1.032; --z: 2;
+  }
+}
+
+/* Phone: straight, flat cards in a clean grid. No turn, no lean, no side
+   offset and no stagger. The cover shadow stays. */
+@media (max-width: 760px) {
+  :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card {
+    --rx: 0deg !important; --ry: 0deg !important; --rz: 0deg !important;
+    --px: 0px !important; --py: 0px !important; --sc: 1 !important; --z: 1 !important;
+    --prx: 0deg !important; --pry: 0deg !important;
+  }
+  :is(.hero-cover, .start-card, .shelf-card, .related-card, .nextprev-card).tilt-card.is-pressed {
+    --py: -2px !important; --sc: 1.015 !important; --z: 2 !important;
   }
 }
 
@@ -1735,7 +1757,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
     transition-duration: 0.001ms !important;
   }
   .tilt-card, .hero-cover {
-    --rx: 0.6deg !important; --ry: -0.9deg !important; --rz: 0.3deg !important;
+    --rx: 0deg !important; --ry: 0deg !important; --rz: 0deg !important;
     --px: 0px !important; --py: 0px !important; --sc: 1 !important;
     --prx: 0deg !important; --pry: 0deg !important;
     rotate: 0deg !important;
