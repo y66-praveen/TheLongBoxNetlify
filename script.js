@@ -441,10 +441,10 @@ function typeCoverHTML(seriesName, opts) {
   const coverUrl = opts.cover || meta.cover || "";
   const label = opts.issue != null ? seriesName + " #" + opts.issue : seriesName;
   if (coverUrl) {
-    return `<div class="comic-cover tilt-card"><img class="comic-cover-img" src="${esc(coverUrl)}" alt="Cover of ${esc(label)}" loading="lazy"></div>`;
+    return `<div class="comic-cover"><img class="comic-cover-img" src="${esc(coverUrl)}" alt="Cover of ${esc(label)}" loading="lazy"></div>`;
   }
   const parts = typeCoverParts(seriesName, { ...opts, eraLabel: true });
-  return `<div class="comic-cover type-cover tilt-card ${parts.tone}" data-initial="${esc(parts.initial)}" role="img" aria-label="Type cover for ${esc(label)}. Publisher ${esc(PUBLISHER_NAME)}. First year ${esc(parts.firstYear)}. ${esc(parts.eraText)}.">${typeCoverInnerHTML(seriesName, parts)}</div>`;
+  return `<div class="comic-cover type-cover ${parts.tone}" data-initial="${esc(parts.initial)}" role="img" aria-label="Type cover for ${esc(label)}. Publisher ${esc(PUBLISHER_NAME)}. First year ${esc(parts.firstYear)}. ${esc(parts.eraText)}.">${typeCoverInnerHTML(seriesName, parts)}</div>`;
 }
 
 // Related series by shared writers, written by tools/build-routes.mjs to
@@ -493,7 +493,7 @@ function renderRelatedBlock(host, seriesName, items, currentItem) {
       const relMeta = SERIES_BY_SLUG[entry[0]];
       if (!relMeta) return "";
       const writers = entry[2] || [];
-      return `<a class="related-card tilt-card" href="/series/${relMeta.slug}" data-link>
+      return `<a class="related-card" href="/series/${relMeta.slug}" data-link>
         <span class="related-cover">${miniCoverHTML(relMeta.name, { year: relMeta.first && relMeta.first.y, tag: "Series" })}</span>
         <span class="related-card-body">
           <span class="related-card-name">${esc(relMeta.name)}</span>
@@ -516,7 +516,7 @@ function renderComicNeighbours(item) {
     const prev = idx > 0 ? list[idx - 1] : null;
     const next = idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null;
     const card = (it, dir, label, emptyText) => it
-      ? `<a class="nextprev-card tilt-card nextprev-${dir}" href="${issuePageHref(it)}" data-link>
+      ? `<a class="nextprev-card nextprev-${dir}" href="${issuePageHref(it)}" data-link>
           <span class="nextprev-cover">${miniCoverHTML(it.series, { issue: it.i, year: it.y, tag: "Issue" })}</span>
           <span class="nextprev-body">
             <span class="nextprev-label">${label}</span>
@@ -793,61 +793,6 @@ function initMagnetic() {
     const rm = window.matchMedia("(prefers-reduced-motion: reduce)");
     if (rm.addEventListener) rm.addEventListener("change", reset);
   }
-}
-
-// ---------- Card depth: tiny pointer follow, press lift on touch ----------
-function initTilt() {
-  const fine = window.matchMedia ? window.matchMedia("(hover: hover) and (pointer: fine)") : null;
-  const MAX = 1.4;
-  let active = null, raf = 0, lastX = 0, lastY = 0;
-  let pressed = null;
-  function clearPointer(el) {
-    if (!el) return;
-    el.style.removeProperty("--prx");
-    el.style.removeProperty("--pry");
-  }
-  function apply() {
-    raf = 0;
-    if (!active) return;
-    if (prefersReducedMotion() || !fine || !fine.matches) { clearPointer(active); active = null; return; }
-    const r = active.getBoundingClientRect();
-    if (!r.width || !r.height) { clearPointer(active); active = null; return; }
-    const px = Math.max(-0.5, Math.min(0.5, (lastX - r.left) / r.width - 0.5));
-    const py = Math.max(-0.5, Math.min(0.5, (lastY - r.top) / r.height - 0.5));
-    active.style.setProperty("--pry", (px * MAX * 2).toFixed(2) + "deg");
-    active.style.setProperty("--prx", (-py * MAX * 2).toFixed(2) + "deg");
-  }
-  function reset() {
-    if (active) clearPointer(active);
-    active = null;
-  }
-  function releasePress() {
-    if (!pressed) return;
-    pressed.classList.remove("is-pressed");
-    pressed = null;
-  }
-  document.addEventListener("pointermove", (e) => {
-    if (e.pointerType === "touch") return;
-    const card = e.target && e.target.closest ? e.target.closest(".tilt-card") : null;
-    if (card !== active) { reset(); active = card; }
-    if (!active) return;
-    lastX = e.clientX; lastY = e.clientY;
-    if (!raf) raf = requestAnimationFrame(apply);
-  }, { passive: true });
-  document.addEventListener("pointerdown", (e) => {
-    const card = e.target && e.target.closest ? e.target.closest(".tilt-card") : null;
-    if (!card) return;
-    releasePress();
-    pressed = card;
-    card.classList.add("is-pressed");
-  }, { passive: true });
-  document.addEventListener("pointerup", releasePress, { passive: true });
-  document.addEventListener("pointercancel", releasePress, { passive: true });
-  document.documentElement.addEventListener("pointerleave", () => { reset(); releasePress(); });
-  window.addEventListener("blur", () => { reset(); releasePress(); });
-  if (fine && fine.addEventListener) fine.addEventListener("change", reset);
-  const rm = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
-  if (rm && rm.addEventListener) rm.addEventListener("change", reset);
 }
 
 // ---------- Overlay stack, inert and focus trap ----------
@@ -2270,7 +2215,7 @@ function renderExplore() {
 
   const heroShelf = FLAGSHIP.slice(0, 4).map((name, i) => {
     const m = SERIES_META[name];
-    return `<a class="hero-cover tilt-card" href="/series/${m.slug}" data-link style="--i:${i}">
+    return `<a class="hero-cover" href="/series/${m.slug}" data-link style="--i:${i}">
       <span class="hero-cover-art">${miniCoverHTML(name, { year: m.first.y, tag: "Series" })}</span>
       <span class="hero-cover-info"><span class="hero-cover-name">${esc(name)}</span><span class="hero-cover-meta">${num(m.count)} issues &middot; ${m.first.y}&ndash;${m.last.y}</span></span>
     </a>`;
@@ -2301,7 +2246,7 @@ function renderExplore() {
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
       .slice(0, 5),
   }));
-  const shelfCardHTML = (opts) => `<a class="shelf-card tilt-card" href="${opts.href}" data-link style="--i:${opts.i || 0}">
+  const shelfCardHTML = (opts) => `<a class="shelf-card" href="${opts.href}" data-link style="--i:${opts.i || 0}">
     <span class="shelf-card-art" aria-hidden="true">${opts.cover}</span>
     <span class="shelf-card-body">
       <span class="shelf-card-name">${esc(opts.name)}</span>
@@ -2338,7 +2283,7 @@ function renderExplore() {
     <section class="section" aria-labelledby="beginH">
       <h2 class="section-title" id="beginH">Where to begin</h2>
       <div class="card-grid card-grid--guides">
-        ${guideCards.map((g, i) => `<a class="start-card start-card--guide tilt-card" href="${g.href}" data-link>
+        ${guideCards.map((g, i) => `<a class="start-card start-card--guide" href="${g.href}" data-link>
           <span class="start-card-cover" aria-hidden="true"><span class="guide-cover cv-${(i + 2) % 6}">
             <span class="guide-cover-top"><span class="guide-cover-pub">Guide</span></span>
             <span class="guide-cover-name">${esc(g.name)}</span>
@@ -2387,7 +2332,7 @@ function renderExplore() {
       <div class="card-grid">
         ${FLAGSHIP.map(name => {
           const m = SERIES_META[name];
-          return `<a class="start-card start-card--series tilt-card" href="/series/${m.slug}" data-link>
+          return `<a class="start-card start-card--series" href="/series/${m.slug}" data-link>
             <span class="start-card-cover" aria-hidden="true">${miniCoverHTML(name, { year: m.first.y, tag: "Series" })}</span>
             <span class="start-card-body"><span class="start-card-name">${esc(name)}</span><span class="start-card-meta">${num(m.count)} issues &middot; ${m.first.y}&ndash;${m.last.y}</span></span>
           </a>`;
@@ -2871,7 +2816,7 @@ function renderSeries(name, modalIssue, params, token) {
       : "";
     pageArea.innerHTML = `
       <header class="page-head page-head--rich">
-        <div class="comic-hero">
+        <div class="comic-hero series-hero">
           ${typeCoverHTML(name, { era: eraList.length ? eraLabel(eraList[0]) : (meta.era ? eraLabel(meta.era) : ""), year: meta.first.y })}
           <div class="comic-info">
             <p class="page-kicker">${esc(eraList.map(eraLabel).join(" \u00b7 "))}</p>
@@ -2954,13 +2899,15 @@ function renderComic(seriesName, issue, token) {
         <span aria-current="page">#${esc(item.i)}</span>
       </nav>
       <article class="comic-detail">
-        <header class="page-head page-head--rich">
-          <div class="comic-hero">
+        <header class="page-head page-head--rich issue-head">
+          <div class="issue-hero">
             ${typeCoverHTML(item.series, { cover: item.cover, issue: item.i, era: eraText, year: item.y })}
-            <div class="comic-info">
-              <p class="page-kicker">${esc(eraText)}</p>
+            <div class="issue-heading">
+              <p class="issue-eyebrow"><a href="/series/${meta.slug}" data-link>${esc(item.series)}</a></p>
               <h1 class="page-title">${esc(item.series)} <span class="comic-issue-num">#${esc(item.i)}</span></h1>
-              <p class="comic-sub"><a class="text-link" href="/series/${meta.slug}" data-link>${esc(item.series)}</a> <span class="comic-sub-meta">${esc(meta.first.y)}&ndash;${esc(meta.last.y)} &middot; ${num(meta.count)} issue${meta.count === 1 ? "" : "s"}</span></p>
+              <p class="comic-sub"><span class="comic-sub-meta">${esc(meta.first.y)}&ndash;${esc(meta.last.y)} &middot; ${num(meta.count)} issue${meta.count === 1 ? "" : "s"}</span></p>
+            </div>
+            <div class="issue-info">
               <dl class="comic-facts">
                 <div><dt>Publisher</dt><dd>${esc(PUBLISHER_NAME)}</dd></div>
                 <div><dt>Cover date</dt><dd>${esc(item.d)}</dd></div>
@@ -2969,14 +2916,19 @@ function renderComic(seriesName, issue, token) {
                 <div><dt>Importance</dt><dd><span class="imp-tag ${impClass(item.imp)}">${esc(item.imp)}</span></dd></div>
               </dl>
               ${writerRow ? `<dl class="comic-people">${writerRow}</dl>` : ""}
-              ${readBuyHTML(item.series, item.i)}
-              <div class="comic-actions">
-                <button class="btn btn-ghost${readNow ? " is-read" : ""}" id="comicRead" type="button" aria-pressed="${readNow}">${readNow ? "Read \u2713" : "Mark as read"}</button>
-                <button class="btn btn-ghost" id="comicAddList" type="button">Add to list</button>
+              <div class="issue-actions">
+                ${readBuyHTML(item.series, item.i)}
+                <div class="comic-actions">
+                  <button class="btn btn-ghost${readNow ? " is-read" : ""}" id="comicRead" type="button" aria-pressed="${readNow}">${readNow ? "Read \u2713" : "Mark as read"}</button>
+                  <button class="btn btn-ghost" id="comicAddList" type="button">Add to list</button>
+                </div>
               </div>
             </div>
           </div>
         </header>
+        <nav class="issue-nav" aria-label="Previous and read next">
+          <div class="nextprev nextprev--bar" id="comicNextPrev" aria-live="polite"><p class="related-empty">Finding the next issue in reading order&hellip;</p></div>
+        </nav>
         ${summary ? `<section class="section comic-section" aria-labelledby="whatHappensH">
           <h2 class="section-title" id="whatHappensH"><span class="section-num">Story</span> What happens</h2>
           <p class="comic-summary">${esc(summary)}</p>
@@ -2985,10 +2937,6 @@ function renderComic(seriesName, issue, token) {
           <h2 class="section-title" id="tagsH"><span class="section-num">Tags</span> Tags</h2>
           <div class="comic-tags">${tags.map(t => `<span class="tag-pill">${esc(t)}</span>`).join("")}</div>
         </section>` : ""}
-        <section class="section comic-section" aria-labelledby="nextPrevH">
-          <h2 class="section-title" id="nextPrevH"><span class="section-num">Order</span> Previous and read next</h2>
-          <div class="nextprev" id="comicNextPrev" aria-live="polite"><p class="related-empty">Finding the next issue in reading order&hellip;</p></div>
-        </section>
         <section class="section comic-section" id="comicRelated" aria-labelledby="relatedH" hidden></section>
       </article>`;
     const readBtn = document.getElementById("comicRead");
@@ -4202,7 +4150,6 @@ function initEvents() {
   initCommandPalette();
   initListDialog();
   initMagnetic();
-  initTilt();
   const headerNav = document.querySelector(".header-nav");
   if (headerNav) {
     const hoverPill = (e) => {
