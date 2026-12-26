@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d3c3a2"/>
+      <stop offset="1" stop-color="#8b7b60"/>
+    </linearGradient>
+    <pattern id="dots" width="9" height="9" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#2a221a"/>
+    </pattern>
+  </defs>
+  <rect width="720" height="360" fill="url(#bg)"/>
+  <rect x="380" y="0" width="340" height="360" fill="url(#dots)" opacity="0.16"/>
+  <rect x="0" y="250" width="260" height="110" fill="url(#dots)" opacity="0.10"/>
+
+  <!-- timeline ribbon -->
+  <path d="M210 236 C300 214 360 200 430 228 C470 244 494 228 518 214 C596 186 630 150 740 158 L740 196 C640 190 604 220 530 250 C438 286 392 242 300 270 C262 280 234 268 210 262 Z" fill="#2a221a"/>
+  <path d="M216 246 C300 226 362 212 430 240 C470 256 494 240 518 226 C596 198 630 162 740 170" fill="none" stroke="#f3e9d2" stroke-width="3" stroke-dasharray="2 10" stroke-linecap="round" opacity="0.75"/>
+
+  <!-- tick marks and year dots above the ribbon -->
+  <g stroke="#2a221a" stroke-width="3" stroke-linecap="round">
+    <path d="M360 214 L360 190"/>
+    <path d="M420 222 L420 200"/>
+    <path d="M484 224 L484 196"/>
+    <path d="M548 208 L548 180"/>
+    <path d="M612 180 L612 152"/>
+    <path d="M676 166 L676 138"/>
+  </g>
+  <g fill="#e2543c" stroke="#2a221a" stroke-width="2.5">
+    <circle cx="360" cy="184" r="7"/>
+    <circle cx="484" cy="190" r="7"/>
+    <circle cx="612" cy="146" r="7"/>
+  </g>
+  <g fill="#f3e9d2" stroke="#2a221a" stroke-width="2.5">
+    <circle cx="420" cy="194" r="7"/>
+    <circle cx="548" cy="174" r="7"/>
+    <circle cx="676" cy="132" r="7"/>
+  </g>
+
+  <!-- hanging comic panels on the timeline -->
+  <g stroke="#2a221a" stroke-width="3">
+    <rect x="410" y="232" width="56" height="42" rx="4" fill="#f3e9d2" transform="rotate(4 438 253)"/>
+    <rect x="532" y="210" width="56" height="42" rx="4" fill="#e2543c" transform="rotate(-4 560 231)"/>
+    <rect x="648" y="164" width="52" height="40" rx="4" fill="#f3e9d2" transform="rotate(6 674 184)"/>
+  </g>
+  <g stroke="#2a221a" stroke-width="2.4" stroke-linecap="round" opacity="0.6">
+    <path d="M422 246 L452 249 M421 256 L458 259"/>
+    <path d="M544 220 L578 226 M543 231 L584 237"/>
+    <path d="M658 172 L688 178 M656 182 L690 188"/>
+  </g>
+
+  <!-- arrow tip at far right -->
+  <path d="M706 154 L740 168 L710 190 Z" fill="#2a221a"/>
+
+  <!-- quill / pencil accent -->
+  <g transform="translate(356 150) rotate(-32)">
+    <rect x="-52" y="-7" width="88" height="14" rx="3" fill="#2a221a"/>
+    <path d="M36 -7 L58 0 L36 7 Z" fill="#e2543c" stroke="#2a221a" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M-52 -7 L-66 -7 L-66 7 L-52 7 Z" fill="#f3e9d2" stroke="#2a221a" stroke-width="2.5"/>
+  </g>
+
+  <!-- sparkles -->
+  <g fill="#2a221a">
+    <path d="M430 92 l4 11 11 4 -11 4 -4 11 -4-11 -11-4 11-4z" opacity="0.8"/>
+    <path d="M606 72 l3 9 9 3 -9 3 -3 9 -3-9 -9-3 9-3z" opacity="0.65"/>
+    <path d="M318 84 l2 6 6 2 -6 2 -2 6 -2-6 -6-2 6-2z" opacity="0.55"/>
+  </g>
+</svg>

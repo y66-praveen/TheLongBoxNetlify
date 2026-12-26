@@ -86,5 +86,31 @@ const LongBoxData = (function () {
     });
   }
 
-  return { BASE, ERA_FILES, getManifest, getIssues };
+  // Real series covers and Marvel series links (/data/covers.json).
+  // One fetch per page load, kept in memory like the era files.
+  let coversPromise = null;
+  function getCovers() {
+    if (!coversPromise) {
+      coversPromise = fetchJson(BASE + "covers.json").catch((err) => {
+        coversPromise = null;
+        throw err;
+      });
+    }
+    return coversPromise;
+  }
+
+  // Per-issue covers (/data/issue-covers.json), keyed by series slug then issue number.
+  // One fetch per page load, kept in memory like covers.json.
+  let issueCoversPromise = null;
+  function getIssueCovers() {
+    if (!issueCoversPromise) {
+      issueCoversPromise = fetchJson(BASE + "issue-covers.json").catch((err) => {
+        issueCoversPromise = null;
+        throw err;
+      });
+    }
+    return issueCoversPromise;
+  }
+
+  return { BASE, ERA_FILES, getManifest, getIssues, getCovers, getIssueCovers };
 })();

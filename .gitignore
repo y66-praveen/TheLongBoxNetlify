@@ -1,7 +1,10 @@
 # Build output and local tooling
 dist/
+_dev/
 .netlify/
 .freebuff/
 .sitemap.prev.xml
 *.log
 node_modules/
+data/covers-report.json
+assets/covers/

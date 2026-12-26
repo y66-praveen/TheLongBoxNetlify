@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8a45e0"/>
+      <stop offset="1" stop-color="#2a0f5a"/>
+    </linearGradient>
+    <pattern id="dots" width="9" height="9" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#f3e9d2"/>
+    </pattern>
+  </defs>
+  <rect width="720" height="360" fill="url(#bg)"/>
+  <rect x="0" y="0" width="300" height="360" fill="url(#dots)" opacity="0.08"/>
+  <rect x="420" y="250" width="300" height="110" fill="url(#dots)" opacity="0.13"/>
+
+  <!-- starburst -->
+  <g transform="translate(520 176)">
+    <g fill="#f3e9d2" opacity="0.14">
+      <path d="M0-150 L34-52 L140-96 L72-18 L160 24 L62 52 L98 144 L22 80 L0 158 L-22 80 L-98 144 L-62 52 L-160 24 L-72-18 L-140-96 L-34-52 Z"/>
+    </g>
+    <g fill="#f3e9d2" opacity="0.22">
+      <path d="M0-104 L24-38 L98-66 L50-12 L110 18 L42 38 L66 100 L14 56 L0 110 L-14 56 L-66 100 L-42 38 L-110 18 L-50-12 L-98-66 L-24-38 Z"/>
+    </g>
+  </g>
+
+  <!-- comic panel explosion -->
+  <g transform="translate(520 176)">
+    <path d="M0-84 L26-26 L88-30 L48 8 L72 66 L18 44 L-14 88 L-34 36 L-90 52 L-52 4 L-84-42 L-30-30 Z" fill="#e2543c" stroke="#f3e9d2" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M0-40 L12-12 L42-14 L23 4 L34 32 L8 21 L-7 42 L-16 17 L-43 25 L-25 2 L-40-20 L-14-14 Z" fill="#f3e9d2" opacity="0.92"/>
+    <path d="M0 -22 L0 4" fill="none" stroke="#2a0f5a" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="0" cy="20" r="4" fill="#2a0f5a"/>
+  </g>
+
+  <!-- floating comic panels -->
+  <g stroke="#f3e9d2" stroke-width="3" fill="#f3e9d2" fill-opacity="0.14">
+    <rect x="330" y="84" width="66" height="48" rx="5" transform="rotate(-12 363 108)"/>
+    <rect x="650" y="92" width="58" height="44" rx="5" transform="rotate(10 679 114)"/>
+    <rect x="366" y="252" width="58" height="42" rx="5" transform="rotate(8 395 273)"/>
+    <rect x="636" y="246" width="64" height="46" rx="5" transform="rotate(-9 668 269)"/>
+  </g>
+  <g stroke="#f3e9d2" stroke-width="2.4" stroke-linecap="round" opacity="0.55">
+    <path d="M342 104 L378 96 M344 116 L388 108"/>
+    <path d="M660 106 L698 112 M656 118 L694 124"/>
+    <path d="M376 266 L414 272 M374 278 L406 283"/>
+    <path d="M642 258 L694 250 M646 270 L696 262"/>
+  </g>
+
+  <!-- sparkles -->
+  <g fill="#f3e9d2">
+    <path d="M452 58 l4 11 11 4 -11 4 -4 11 -4-11 -11-4 11-4z" opacity="0.9"/>
+    <path d="M604 300 l3 9 9 3 -9 3 -3 9 -3-9 -9-3 9-3z" opacity="0.7"/>
+    <path d="M322 196 l2 6 6 2 -6 2 -2 6 -2-6 -6-2 6-2z" opacity="0.55"/>
+  </g>
+</svg>

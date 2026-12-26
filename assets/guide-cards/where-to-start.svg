@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2a4be0"/>
+      <stop offset="1" stop-color="#0c1650"/>
+    </linearGradient>
+    <pattern id="dots" width="9" height="9" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#f3e9d2"/>
+    </pattern>
+    <radialGradient id="glow" cx="0.6" cy="0.62" r="0.55">
+      <stop offset="0" stop-color="#f3e9d2" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#f3e9d2" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="720" height="360" fill="url(#bg)"/>
+  <rect x="330" y="0" width="390" height="360" fill="url(#dots)" opacity="0.10"/>
+  <rect x="0" y="250" width="240" height="110" fill="url(#dots)" opacity="0.12"/>
+  <rect width="720" height="360" fill="url(#glow)"/>
+
+  <!-- starburst behind the book -->
+  <g transform="translate(486 214)">
+    <path d="M0-168 L26-74 L104-140 L66-44 L162-52 L88 8 L166 58 L72 58 L96 148 L24 88 L0 176 L-24 88 L-96 148 L-72 58 L-166 58 L-88 8 L-162-52 L-66-44 L-104-140 L-26-74 Z" fill="#f3e9d2" opacity="0.09"/>
+    <path d="M0-120 L18-52 L74-100 L46-30 L114-36 L62 6 L118 42 L50 42 L68 106 L16 62 L0 124 L-16 62 L-68 106 L-50 42 L-118 42 L-62 6 L-114-36 L-46-30 L-74-100 L-18-52 Z" fill="#e2543c" opacity="0.22"/>
+    <circle r="112" fill="none" stroke="#f3e9d2" stroke-opacity="0.22" stroke-width="2"/>
+    <circle r="144" fill="none" stroke="#f3e9d2" stroke-opacity="0.10" stroke-width="2" stroke-dasharray="3 9"/>
+  </g>
+
+  <!-- sparkles -->
+  <g fill="#f3e9d2">
+    <path d="M618 68 l4 12 12 4 -12 4 -4 12 -4-12 -12-4 12-4z" opacity="0.85"/>
+    <path d="M350 58 l3 9 9 3 -9 3 -3 9 -3-9 -9-3 9-3z" opacity="0.6"/>
+    <path d="M660 150 l2 6 6 2 -6 2 -2 6 -2-6 -6-2 6-2z" opacity="0.55"/>
+    <path d="M312 132 l2 6 6 2 -6 2 -2 6 -2-6 -6-2 6-2z" opacity="0.5"/>
+  </g>
+
+  <!-- open comic book -->
+  <g transform="translate(486 252)">
+    <!-- page block thickness -->
+    <path d="M-168 22 C-118 0 -62 0 -6 22 L-6 94 C-62 72 -118 72 -168 94 Z" fill="#0b1140" opacity="0.85"/>
+    <path d="M6 22 C62 0 118 0 168 22 L168 94 C118 72 62 72 6 94 Z" fill="#0b1140" opacity="0.85"/>
+    <!-- left page -->
+    <path d="M-176 10 C-124 -12 -66 -12 -4 12 L-4 84 C-66 60 -124 60 -176 82 Z" fill="#f3e9d2" fill-opacity="0.16" stroke="#f3e9d2" stroke-width="3.5" stroke-linejoin="round"/>
+    <!-- right page -->
+    <path d="M4 12 C66 -12 124 -12 176 10 L176 82 C124 60 66 60 4 84 Z" fill="#f3e9d2" fill-opacity="0.16" stroke="#f3e9d2" stroke-width="3.5" stroke-linejoin="round"/>
+    <!-- spine -->
+    <path d="M-4 12 L-4 84 M4 12 L4 84" stroke="#f3e9d2" stroke-width="3.5"/>
+    <!-- page lines left -->
+    <g stroke="#f3e9d2" stroke-width="2.5" stroke-linecap="round" opacity="0.55" fill="none">
+      <path d="M-150 14 C-112 0 -74 0 -34 14"/>
+      <path d="M-156 30 C-112 14 -70 14 -26 30"/>
+      <path d="M-156 46 C-112 30 -70 30 -26 46"/>
+      <path d="M-150 62 C-112 46 -76 46 -38 60"/>
+    </g>
+    <!-- page lines right -->
+    <g stroke="#f3e9d2" stroke-width="2.5" stroke-linecap="round" opacity="0.55" fill="none">
+      <path d="M34 14 C74 0 112 0 150 14"/>
+      <path d="M26 30 C70 14 112 14 156 30"/>
+      <path d="M26 46 C70 30 112 30 156 46"/>
+      <path d="M38 60 C76 46 112 46 150 62"/>
+    </g>
+    <!-- red-orange bookmark ribbon -->
+    <path d="M-58 -4 L-40 -8 L-40 62 L-49 52 L-58 62 Z" fill="#e2543c"/>
+  </g>
+</svg>

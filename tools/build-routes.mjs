@@ -344,6 +344,7 @@ const redirectsTxt = [
   "",
   "# Client-rendered deep links (rewrites, not redirects)",
   "/series/:slug/:issue    /index.html    200",
+  "/tag/:slug    /index.html    200",
   "/all/:slug/:issue    /index.html    200",
   "/lists    /index.html    200",
   "/list/:id    /index.html    200",
