@@ -1,5 +1,5 @@
 [build]
-  command = "node tools/build-routes.mjs --dist"
+  command = "node tools/build-routes.mjs --dist && node -e \"require('fs').rmSync('dist/_dev', { recursive: true, force: true })\""
   publish = "dist"
 
 [build.environment]

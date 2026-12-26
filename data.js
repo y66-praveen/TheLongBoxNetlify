@@ -99,5 +99,18 @@ const LongBoxData = (function () {
     return coversPromise;
   }
 
-  return { BASE, ERA_FILES, getManifest, getIssues, getCovers };
+  // Per-issue covers (/data/issue-covers.json), keyed by series slug then issue number.
+  // One fetch per page load, kept in memory like covers.json.
+  let issueCoversPromise = null;
+  function getIssueCovers() {
+    if (!issueCoversPromise) {
+      issueCoversPromise = fetchJson(BASE + "issue-covers.json").catch((err) => {
+        issueCoversPromise = null;
+        throw err;
+      });
+    }
+    return issueCoversPromise;
+  }
+
+  return { BASE, ERA_FILES, getManifest, getIssues, getCovers, getIssueCovers };
 })();

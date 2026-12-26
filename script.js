@@ -39,6 +39,7 @@ const LB_META = window.LONGBOX_META || null;
 
 let MANIFEST = null;
 let COVERS = null;
+let ISSUE_COVERS = null;
 let seriesNames = [];
 const SERIES_META = {};
 const seriesToSlug = {};
@@ -364,6 +365,16 @@ function seriesReadMap() {
 function tagList(tags) {
   return (tags || "").split(";").map(t => t.trim()).filter(Boolean);
 }
+function tagKey(tag) { return String(tag || "").trim().toLowerCase(); }
+function tagSlug(tag) {
+  const key = tagKey(tag);
+  return (key.normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "tag")
+    .slice(0, 56).replace(/-+$/g, "") + "-" + slugHash(key);
+}
+function tagPillHTML(tag) {
+  return `<a class="tag-pill" href="/tag/${tagSlug(tag)}" data-link>${esc(tag)}</a>`;
+}
 function impClass(imp) { return "imp-" + String(imp || "").replace(/\s+/g, ""); }
 function monthShort(d) {
   const m = (d || "").split(" ")[0];
@@ -388,6 +399,43 @@ function squareSeriesCover(seriesName) {
   const entry = coverEntryFor(seriesName);
   return !!(entry && entry.sq);
 }
+// Per-issue cover from /data/issue-covers.json, keyed by series slug then issue number.
+function issueCoverFor(seriesName, issue) {
+  if (!ISSUE_COVERS || !ISSUE_COVERS.series) return null;
+  const slug = seriesToSlug[seriesName] || slugify(seriesName);
+  const map = ISSUE_COVERS.series[slug];
+  const entry = map && typeof map === "object" ? map[String(issue)] : null;
+  if (!entry) return null;
+  const url = typeof entry === "string" ? entry.trim() : (entry && typeof entry.c === "string" ? entry.c.trim() : "");
+  if (!/^https:\/\/cdn\.marvel\.com\//.test(url)) return null;
+  return { url: url, sq: !!(entry && entry.sq) };
+}
+// Local 240/360 px thumbnails built from the saved 550 px detail.webp files.
+// Card slots are about 181 px (home row) and 220 px (series hub / related covers).
+function coverThumbInfo(url, sizes) {
+  const m = /^https:\/\/cdn\.marvel\.com\/u\/prod\/marvel\/i\/(.+\/(?:detail|standard_incredible))\.webp$/.exec(String(url || "").trim());
+  if (!m) return null;
+  const base = "/assets/covers/i/" + m[1];
+  return {
+    src: base + "-360.webp",
+    srcset: base + "-240.webp 240w, " + base + "-360.webp 360w",
+    sizes: sizes || "(max-width: 560px) 173px, 220px",
+  };
+}
+// If a local thumbnail is missing, use the saved remote cover instead.
+window.addEventListener("error", (e) => {
+  const img = e.target;
+  if (!img || img.tagName !== "IMG" || !img.classList) return;
+  if (!img.classList.contains("type-cover-img")) return;
+  const fb = img.getAttribute("data-fallback-src");
+  if (fb && !img.dataset.fallbackTried) {
+    img.dataset.fallbackTried = "1";
+    img.dataset.fallbackPending = "1";
+    img.removeAttribute("srcset");
+    img.removeAttribute("sizes");
+    img.src = fb;
+  }
+}, true);
 function marvelSeriesUrl(seriesName) {
   const entry = coverEntryFor(seriesName);
   const url = entry && typeof entry.m === "string" ? entry.m.trim() : "";
@@ -396,9 +444,17 @@ function marvelSeriesUrl(seriesName) {
 let COVERS_PROMISE = null;
 function loadCovers() {
   if (!COVERS_PROMISE) {
-    COVERS_PROMISE = LongBoxData.getCovers()
-      .then(payload => { COVERS = payload && payload.series ? payload : { series: {} }; return COVERS; })
-      .catch(() => { COVERS_PROMISE = null; COVERS = { series: {} }; return COVERS; });
+    const seriesCovers = LongBoxData.getCovers()
+      .catch(() => { COVERS_PROMISE = null; return null; });
+    const issueCovers = (typeof LongBoxData.getIssueCovers === "function" ? LongBoxData.getIssueCovers() : Promise.resolve(null))
+      .catch(() => null);
+    COVERS_PROMISE = Promise.all([seriesCovers, issueCovers])
+      .then(([payload, issuePayload]) => {
+        COVERS = payload && payload.series ? payload : { series: {} };
+        ISSUE_COVERS = issuePayload && issuePayload.series ? issuePayload : { series: {} };
+        return COVERS;
+      })
+      .catch(() => { COVERS = { series: {} }; ISSUE_COVERS = { series: {} }; return COVERS; });
   }
   return COVERS_PROMISE;
 }
@@ -465,21 +521,41 @@ function typeCoverInnerHTML(seriesName, parts) {
 function miniCoverHTML(name, opts) {
   opts = opts || {};
   const parts = typeCoverParts(name, opts);
-  const realUrl = opts.seriesCard ? realSeriesCover(name) : "";
-  const sq = realUrl && squareSeriesCover(name);
-  const realImg = realUrl ? `<img class="type-cover-img${sq ? " cover-sq" : ""}" src="${esc(realUrl)}" alt="" loading="lazy" decoding="async">` : "";
+  let realUrl = "", sq = false;
+  if (opts.seriesCard) {
+    realUrl = realSeriesCover(name);
+    sq = !!(realUrl && squareSeriesCover(name));
+  } else if (opts.issue != null) {
+    const ic = issueCoverFor(name, opts.issue);
+    if (ic) { realUrl = ic.url; sq = ic.sq; }
+  }
+  let realImg = "";
+  if (realUrl) {
+    const thumb = coverThumbInfo(realUrl, opts.coverSizes);
+    realImg = thumb
+      ? `<img class="type-cover-img${sq ? " cover-sq" : ""}" src="${esc(thumb.src)}" srcset="${esc(thumb.srcset)}" sizes="${esc(thumb.sizes)}" data-fallback-src="${esc(realUrl)}" alt="" loading="lazy" decoding="async">`
+      : `<img class="type-cover-img${sq ? " cover-sq" : ""}" src="${esc(realUrl)}" alt="" loading="lazy" decoding="async">`;
+  }
   return `<span class="type-cover type-cover--card${realUrl ? " has-real-cover" : ""} ${parts.tone}" aria-hidden="true">${realImg}<span class="type-cover-glyph">${esc(parts.initial)}</span>${typeCoverInnerHTML(name, parts)}</span>`;
 }
 // The large designed type cover on issue and series detail pages.
 function typeCoverHTML(seriesName, opts) {
   opts = opts || {};
   const meta = SERIES_META[seriesName] || {};
-  const coverUrl = opts.cover || meta.cover || "";
-  const label = opts.issue != null ? seriesName + " #" + opts.issue : seriesName;
-  if (coverUrl) {
-    return `<div class="comic-cover"><img class="comic-cover-img" src="${esc(coverUrl)}" alt="Cover of ${esc(label)}" loading="lazy"></div>`;
+  let coverUrl = opts.cover || meta.cover || "";
+  let sq = false;
+  if (!coverUrl && opts.issue != null) {
+    const ic = issueCoverFor(seriesName, opts.issue);
+    if (ic) { coverUrl = ic.url; sq = ic.sq; }
   }
+  const label = opts.issue != null ? seriesName + " #" + opts.issue : seriesName;
   const parts = typeCoverParts(seriesName, { ...opts, eraLabel: true });
+  if (coverUrl) {
+    return `<div class="comic-cover comic-cover--real${sq ? " comic-cover--sq" : ""}">
+    <img class="comic-cover-img${sq ? " cover-sq" : ""}" src="${esc(coverUrl)}" alt="Cover of ${esc(label)}" loading="eager" decoding="async">
+    <div class="type-cover comic-cover-fallback ${parts.tone}" data-initial="${esc(parts.initial)}" role="img" aria-label="Type cover for ${esc(label)}. Publisher ${esc(PUBLISHER_NAME)}. First year ${esc(parts.firstYear)}. ${esc(parts.eraText)}." hidden>${typeCoverInnerHTML(seriesName, parts)}</div>
+  </div>`;
+  }
   return `<div class="comic-cover type-cover ${parts.tone}" data-initial="${esc(parts.initial)}" role="img" aria-label="Type cover for ${esc(label)}. Publisher ${esc(PUBLISHER_NAME)}. First year ${esc(parts.firstYear)}. ${esc(parts.eraText)}.">${typeCoverInnerHTML(seriesName, parts)}</div>`;
 }
 
@@ -637,20 +713,39 @@ function skeletonRows(count) {
   }
   return `<div class="skeleton-list" aria-hidden="true">${rows}</div>`;
 }
-function skeletonListPage(kicker, title, lede) {
+function skeletonIssueTiles(count, showSeries) {
+  return `<div class="issue-list issue-list--grid" aria-hidden="true"><div class="year-divider sk-year-divider"><span class="sk-block"></span></div>
+    <div class="issue-grid sk-issue-grid">${Array.from({ length: Math.min(PAGE_SIZE, Math.max(1, count || 8)) }, () => `
+      <div class="issue-tile sk-issue-tile${showSeries ? " sk-issue-tile--series" : ""}"><span class="issue-tile-cover sk-block sk-issue-cover"></span><span class="issue-tile-caption">${showSeries ? `<span class="sk-block sk-issue-series"></span>` : ""}<span class="sk-block sk-issue-number"></span><span class="sk-block sk-issue-meta"></span></span></div>`).join("")}</div></div>`;
+}
+function skeletonIssueRows(count) {
+  return `<div class="skeleton-list" aria-hidden="true">${Array.from({ length: Math.min(PAGE_SIZE, Math.max(1, count || PAGE_SIZE)) }, () => `
+    <div class="issue-row sk-issue-row"><span class="sk-block sk-row-date"></span><span class="sk-block sk-row-main"></span><span class="sk-block sk-row-action"></span></div>`).join("")}</div>`;
+}
+function skeletonListPage(kicker, title, lede, options) {
+  options = options || {};
   pageArea._skeleton = true;
   pageArea.classList.remove("view-enter");
   pageArea.setAttribute("aria-busy", "true");
   pageArea.innerHTML = `
-    <header class="page-head">
+    ${options.seriesHero ? `<header class="page-head page-head--rich sk-series-head"><div class="comic-hero series-hero" aria-hidden="true">
+      <div class="comic-cover sk-issue-detail-cover sk-block"></div>
+      <div class="comic-info"><p class="page-kicker">${esc(kicker)}</p><h1 class="page-title">${esc(title)}</h1>
+      ${lede ? `<p class="page-lede">${esc(lede)}</p>` : ""}
+      <div class="sk-series-facts"><span class="sk-block"></span><span class="sk-block"></span><span class="sk-block"></span></div>
+      <div class="sk-series-facts"><span class="sk-block"></span><span class="sk-block"></span><span class="sk-block"></span></div>
+      <span class="sk-block sk-series-progress"></span></div>
+    </div></header>` : `<header class="page-head">
       <p class="page-kicker">${esc(kicker)}</p>
       <h1 class="page-title">${esc(title)}</h1>
       ${lede ? `<p class="page-lede">${esc(lede)}</p>` : ""}
-    </header>
+    </header>`}
+    ${options.seriesHero ? `<section class="section comic-section sk-series-tags" aria-hidden="true"><h2 class="section-title"><span class="sk-block"></span></h2><div class="comic-tags"><span class="sk-block"></span><span class="sk-block"></span><span class="sk-block"></span></div></section>` : ""}
     <div class="sk-toolbar" aria-hidden="true">
       <span class="sk-block sk-btn"></span><span class="sk-block sk-btn"></span><span class="sk-block sk-input"></span>
     </div>
-    ${skeletonRows(9)}
+    <p class="result-count sk-result-count" aria-hidden="true"><span class="sk-block"></span></p>
+    ${options.grid ? skeletonIssueTiles(options.count, options.showSeries) : skeletonIssueRows(options.count)}
   `;
 }
 function skeletonSimplePage(kicker, title, lede, count, variant) {
@@ -661,6 +756,12 @@ function skeletonSimplePage(kicker, title, lede, count, variant) {
   if (variant === "stats") {
     body = `<div class="stat-grid sk-stat-grid" aria-hidden="true">${Array.from({ length: 4 }, () => `<div class="sk-stat"><span class="sk-block"></span><span class="sk-block"></span></div>`).join("")}</div>
       <div class="sk-bars" aria-hidden="true">${Array.from({ length: count || 8 }, () => `<div class="sk-bar-row"><span class="sk-block"></span><span class="sk-block"></span><span class="sk-block"></span></div>`).join("")}</div>`;
+  } else if (variant === "issue") {
+    body = `<div class="comic-hero issue-hero sk-issue-hero" aria-hidden="true">
+      <div class="comic-cover sk-issue-detail-cover sk-block"></div>
+      <div class="issue-heading"><span class="sk-block sk-detail-title"></span><span class="sk-block sk-detail-line"></span></div>
+      <div class="issue-info"><span class="sk-block sk-detail-line"></span><span class="sk-block sk-detail-line"></span><span class="sk-block sk-detail-line"></span></div>
+    </div>`;
   } else if (variant === "timeline") {
     body = `<div class="sk-year-grid" aria-hidden="true">${Array.from({ length: 12 }, () => `<div class="sk-year"><span class="sk-block"></span><span class="sk-block"></span></div>`).join("")}</div>`;
   } else if (variant === "cards") {
@@ -792,49 +893,73 @@ function updateLetterPill(animate) {
 function repositionPills() {
   updateNavPill(false);
   updateLetterPill(false);
+  document.querySelectorAll(".imp-chips").forEach(row => updateFilterPill(row, false));
 }
 
-// ---------- Magnetic buttons / key CTA links ----------
+function updateFilterPill(row, animate) {
+  if (!row) return;
+  let pill = row.querySelector(".filter-pill");
+  if (!pill) {
+    pill = document.createElement("span");
+    pill.className = "filter-pill";
+    pill.setAttribute("aria-hidden", "true");
+    row.prepend(pill);
+    animate = false;
+  }
+  const selected = [...row.querySelectorAll('.imp-chip[aria-pressed="true"]')];
+  const target = row._lastSelected && selected.includes(row._lastSelected) ? row._lastSelected : selected.at(-1);
+  row.querySelectorAll(".imp-chip").forEach(btn => btn.classList.toggle("is-pill-target", btn === target));
+  if (!target) { pill.classList.remove("is-on"); return; }
+  row._lastSelected = target;
+  const rr = row.getBoundingClientRect();
+  const tr = target.getBoundingClientRect();
+  if (animate === false || prefersReducedMotion()) pill.style.transition = "none";
+  pill.style.width = tr.width + "px";
+  pill.style.height = tr.height + "px";
+  pill.style.transform = `translate3d(${tr.left - rr.left}px, ${tr.top - rr.top}px, 0)`;
+  pill.classList.add("is-on");
+  if (animate === false || prefersReducedMotion()) { void pill.offsetWidth; pill.style.transition = ""; }
+}
+
+// ---------- Magnetic content on primary action buttons ----------
 function initMagnetic() {
   const fine = window.matchMedia ? window.matchMedia("(hover: hover) and (pointer: fine)") : null;
-  const SELECTOR = ".btn, .quick-link";
-  const MAX_PULL = 5;
-  const RADIUS = 76;
+  const SELECTOR = "#comicRead, #comicAddList, #addSeriesList, #modalRead, #modalAddList, #listDialogAdd, #fDone, .read-toggle, .list-add, .pager button[aria-label='Prev page'], .pager button[aria-label='Next page']";
   let raf = 0;
-  let px = -9999, py = -9999;
+  let active = null, px = 0, py = 0;
   function reset() {
-    document.querySelectorAll(".is-magnetic").forEach(el => { el.style.transform = ""; el.classList.remove("is-magnetic"); });
+    if (active) {
+      const content = active.querySelector(":scope > .magnetic-content");
+      if (content) content.style.transform = "";
+    }
+    active = null;
   }
   function frame() {
     raf = 0;
-    if (prefersReducedMotion() || !fine || !fine.matches) { reset(); return; }
-    document.querySelectorAll(SELECTOR).forEach(el => {
-      const r = el.getBoundingClientRect();
-      if (!r.width || r.bottom < -RADIUS || r.top > window.innerHeight + RADIUS) {
-        if (el.style.transform) { el.style.transform = ""; el.classList.remove("is-magnetic"); }
-        return;
-      }
-      const nx = Math.max(r.left, Math.min(px, r.right));
-      const ny = Math.max(r.top, Math.min(py, r.bottom));
-      const dist = Math.hypot(px - nx, py - ny);
-      if (dist > RADIUS) {
-        if (el.style.transform) { el.style.transform = ""; el.classList.remove("is-magnetic"); }
-        return;
-      }
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      const pull = 1 - dist / RADIUS;
-      const tx = Math.max(-MAX_PULL, Math.min(MAX_PULL, (px - cx) * 0.05 * pull));
-      const ty = Math.max(-MAX_PULL, Math.min(MAX_PULL, (py - cy) * 0.05 * pull));
-      el.classList.add("is-magnetic");
-      el.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0)`;
-    });
+    if (!active || !document.contains(active) || active.disabled || prefersReducedMotion() || !fine || !fine.matches) { reset(); return; }
+    let content = active.querySelector(":scope > .magnetic-content");
+    if (!content) {
+      content = document.createElement("span");
+      content.className = "magnetic-content";
+      while (active.firstChild) content.appendChild(active.firstChild);
+      active.appendChild(content);
+    }
+    const r = active.getBoundingClientRect();
+    const tx = Math.max(-4, Math.min(4, (px - r.left - r.width / 2) * 0.1));
+    const ty = Math.max(-4, Math.min(4, (py - r.top - r.height / 2) * 0.1));
+    content.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0)`;
   }
   document.addEventListener("pointermove", (e) => {
-    if (e.pointerType === "touch") return;
+    if (e.pointerType === "touch" || prefersReducedMotion() || !fine || !fine.matches) return;
+    const next = e.target.closest && e.target.closest(SELECTOR);
+    if (next !== active) { reset(); active = next; }
+    if (!active) return;
     px = e.clientX; py = e.clientY;
     if (!raf) raf = requestAnimationFrame(frame);
   }, { passive: true });
+  document.addEventListener("pointerout", (e) => {
+    if (active && !active.contains(e.relatedTarget)) reset();
+  });
   document.documentElement.addEventListener("pointerleave", reset);
   window.addEventListener("blur", reset);
   if (fine && fine.addEventListener) fine.addEventListener("change", reset);
@@ -1108,6 +1233,8 @@ function handleReadToggle(btn) {
     const flag = row.querySelector(".read-flag");
     if (flag) flag.hidden = !nowRead;
   }
+  const tile = btn.closest(".issue-tile");
+  if (tile) tile.classList.toggle("is-read", nowRead);
   btn.classList.toggle("checked", nowRead);
   btn.setAttribute("aria-pressed", String(nowRead));
   btn.setAttribute("aria-label", `Mark ${series} #${issue} as ${nowRead ? "unread" : "read"}`);
@@ -1124,6 +1251,8 @@ function syncVisibleRowRead(series, issue, nowRead) {
       const flag = row.querySelector(".read-flag");
       if (flag) flag.hidden = !nowRead;
     }
+    const tile = btn.closest(".issue-tile");
+    if (tile) tile.classList.toggle("is-read", nowRead);
     btn.classList.toggle("checked", nowRead);
     btn.setAttribute("aria-pressed", String(nowRead));
     btn.setAttribute("aria-label", `Mark ${series} #${issue} as ${nowRead ? "unread" : "read"}`);
@@ -1214,7 +1343,7 @@ function renderModal() {
   modalMetaGrid.innerHTML = metaRows.join("");
   const tags = tagList(item.tags);
   modalTags.hidden = !tags.length;
-  modalTags.innerHTML = tags.length ? tags.map(t => `<span class="tag-pill">${esc(t)}</span>`).join("") : "";
+  modalTags.innerHTML = tags.length ? tags.map(tagPillHTML).join("") : "";
 
   const readNow = isIssueRead(item.series, item.i);
   modalRead.textContent = readNow ? "Read \u2713" : "Mark as read";
@@ -1457,7 +1586,7 @@ const LBSelect = (function () {
       menu.hidden = false;
       renderMenu();
       positionMenu();
-      menu.style.transformOrigin = menu.classList.contains("is-up") ? "50% 100%" : "50% 0";
+      originFrom(menu, btn, menu.classList.contains("is-up") ? "50% 100%" : "50% 0");
       wrap.classList.add("is-open");
       btn.setAttribute("aria-expanded", "true");
     }
@@ -1711,6 +1840,7 @@ function buildFilterTools(host, items, params, onChange) {
     </div>
     <div class="active-filters-bar"><div class="active-filters" id="activeFilters" aria-live="polite"></div></div>`;
   host.appendChild(wrap);
+  const importanceRow = wrap.querySelector(".imp-chips");
 
   filterDialogEl = document.createElement("div");
   filterDialogEl.className = "filter-dialog";
@@ -1785,6 +1915,7 @@ function buildFilterTools(host, items, params, onChange) {
   function syncControls() {
     wrap.querySelector("#fSort").value = state.sort;
     wrap.querySelectorAll("[data-imp]").forEach(cb => { const on = state.imp.includes(cb.getAttribute("data-imp")); cb.setAttribute("aria-pressed", String(on)); });
+    updateFilterPill(importanceRow, true);
     filterDialogEl.querySelectorAll("[data-era]").forEach(cb => { cb.checked = state.era.includes(cb.value); });
     filterDialogEl.querySelector("#fYear").value = state.year;
     filterDialogEl.querySelector("#fFrom").value = state.from;
@@ -1847,7 +1978,9 @@ function buildFilterTools(host, items, params, onChange) {
   wrap.querySelector("#fSort").addEventListener("change", (e) => commit({ sort: e.target.value === "desc" ? "desc" : "asc" }));
   wrap.querySelectorAll("[data-imp]").forEach(btn => btn.addEventListener("click", () => {
     const v = btn.getAttribute("data-imp");
-    const next = state.imp.includes(v) ? state.imp.filter(x => x !== v) : state.imp.concat([v]);
+    const wasSelected = state.imp.includes(v);
+    const next = wasSelected ? state.imp.filter(x => x !== v) : state.imp.concat([v]);
+    if (!wasSelected) importanceRow._lastSelected = btn;
     commit({ imp: next });
     syncControls();
   }));
@@ -1965,6 +2098,34 @@ function issueRowHTML(item, idx, showSeries, href) {
   </article>`;
 }
 
+// Grid tile used on the series page: cover, Fraunces issue numeral, one meta
+// line and a two-line story line. The whole tile is one link to the issue.
+const GRID_COVER_SIZES = "(max-width: 640px) 46vw, (max-width: 1024px) 30vw, 132px";
+function issueTileHTML(item, idx, href, showSeries) {
+  const key = issueKey(item.series, item.i);
+  const isRead = !!getRead()[key];
+  const enr = enrichmentFor(item);
+  const story = ((enr && enr.s) || item.s || "").trim();
+  const metaBits = [item.d];
+  if (item.sy) metaBits.push("Story " + item.sy);
+  const ariaTitle = `${item.series} #${item.i}`;
+  return `<article class="issue-tile${isRead ? " is-read" : ""}" data-idx="${idx}">
+    <a class="issue-tile-link" href="${href}" data-link aria-label="${esc(ariaTitle)}${item.d ? ", " + esc(item.d) : ""}">
+      <span class="issue-tile-cover" aria-hidden="true">${miniCoverHTML(item.series, { issue: item.i, year: item.y, coverSizes: GRID_COVER_SIZES })}</span>
+      <span class="issue-tile-caption">
+        ${showSeries ? `<span class="issue-tile-series">${esc(item.series)}</span>` : ""}
+        <span class="issue-tile-num">#${esc(item.i)}</span>
+        <span class="issue-tile-meta">${esc(metaBits.join(" \u00b7 "))}</span>
+        ${story ? `<span class="issue-tile-title">${esc(story)}</span>` : ""}
+      </span>
+    </a>
+    <div class="issue-tile-actions">
+      <button class="icon-action list-add" type="button" aria-label="Add ${esc(item.series)} #${esc(item.i)} to a list" title="Add to a list">+</button>
+      <button class="icon-action read-toggle${isRead ? " checked" : ""}" type="button" aria-pressed="${isRead}" aria-label="Mark ${esc(item.series)} #${esc(item.i)} as ${isRead ? "unread" : "read"}" title="${isRead ? "Mark as unread" : "Mark as read"}" data-series="${esc(item.series)}" data-issue="${esc(item.i)}">${CHECK_SVG}</button>
+    </div>
+  </article>`;
+}
+
 // Mounts the toolbar, filter panel, paged list and pager into host.
 // opts: { items, params, showSeries, baseSeries, returnPath, deepFind, focusSearch, modalIssue }
 function mountIssueBrowser(host, opts) {
@@ -1975,6 +2136,7 @@ function mountIssueBrowser(host, opts) {
     filtered: [],
     yearCounts: new Map(),
     showSeries: !!opts.showSeries,
+    issueGrid: !!opts.issueGrid,
     baseSeries: opts.baseSeries || null,
     returnPath: opts.returnPath || "/all",
   };
@@ -2031,6 +2193,26 @@ function mountIssueBrowser(host, opts) {
     const visible = view.filtered.slice(start, start + PAGE_SIZE);
     let html = `<h2 class="visually-hidden">Issues</h2>`;
     html += `<p class="result-count" role="status" id="resultsCount" tabindex="-1">Showing ${num(start + 1)}\u2013${num(Math.min(start + PAGE_SIZE, total))} of ${num(total)} issue${total === 1 ? "" : "s"}${pages > 1 ? ` \u00b7 page ${view.page} of ${pages}` : ""}.</p>`;
+    if (view.issueGrid) {
+      // Series page: one continuous cover grid per year.
+      html += `<div class="issue-list issue-list--grid">`;
+      let lastYearG = null;
+      let groupOpen = false;
+      visible.forEach((item, offset) => {
+        const idx = start + offset;
+        if (item.y !== lastYearG) {
+          if (groupOpen) html += `</div>`;
+          const yc = view.yearCounts.get(item.y) || 0;
+          html += `<div class="year-divider" id="year-${item.y}"><span class="year-divider-label">${item.y}</span><span class="year-divider-count">${num(yc)} issue${yc === 1 ? "" : "s"}</span></div>`;
+          html += `<div class="issue-grid">`;
+          lastYearG = item.y;
+          groupOpen = true;
+        }
+        html += issueTileHTML(item, idx, linkFor(item), view.showSeries);
+      });
+      if (groupOpen) html += `</div>`;
+      html += `</div><div class="pager-host" id="issuePager"></div>`;
+    } else {
     html += `<div class="issue-list">`;
     let lastYear = null;
     visible.forEach((item, offset) => {
@@ -2043,19 +2225,63 @@ function mountIssueBrowser(host, opts) {
       html += issueRowHTML(item, idx, view.showSeries, linkFor(item));
     });
     html += `</div><div class="pager-host" id="issuePager"></div>`;
+    }
     listHost.innerHTML = html;
     if (pages > 1) renderPager(listHost.querySelector("#issuePager"), view.page, pages, goPage, "Issue pages");
+  }
+
+  // Arrow keys move between tiles of a series grid; Enter opens the issue link.
+  if (view.issueGrid) {
+    listHost.addEventListener("keydown", (e) => {
+      const tileLink = e.target.closest && e.target.closest(".issue-tile-link");
+      if (!tileLink) return;
+      const tile = tileLink.closest(".issue-tile");
+      if (!tile) return;
+      const grid = tile.closest(".issue-grid");
+      if (!grid) return;
+      const scope = tile.closest(".issue-list") || listHost;
+      const tiles = Array.from(scope.querySelectorAll(".issue-tile"));
+      const pos = tiles.indexOf(tile);
+      if (pos < 0) return;
+      const cur = tile.getBoundingClientRect();
+      const cx = cur.left + cur.width / 2;
+      const cy = cur.top + cur.height / 2;
+      let best = null;
+      let bestScore = Infinity;
+      if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        tiles[e.key === "Home" ? 0 : tiles.length - 1].querySelector(".issue-tile-link").focus();
+        return;
+      }
+      if (!/^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown)$/.test(e.key)) return;
+      e.preventDefault();
+      tiles.forEach(other => {
+        if (other === tile) return;
+        const r = other.getBoundingClientRect();
+        const ox = r.left + r.width / 2;
+        const oy = r.top + r.height / 2;
+        let primary = 0, secondary = 0;
+        if (e.key === "ArrowRight" && r.left > cur.right - 2 && Math.abs(oy - cy) < cur.height * 0.6) { primary = r.left - cur.right; secondary = Math.abs(oy - cy); }
+        else if (e.key === "ArrowLeft" && r.right < cur.left + 2 && Math.abs(oy - cy) < cur.height * 0.6) { primary = cur.left - r.right; secondary = Math.abs(oy - cy); }
+        else if (e.key === "ArrowDown" && r.top > cur.bottom - 4) { primary = r.top - cur.bottom; secondary = Math.abs(ox - cx); }
+        else if (e.key === "ArrowUp" && r.bottom < cur.top + 4) { primary = cur.top - r.bottom; secondary = Math.abs(ox - cx); }
+        else return;
+        const score = primary + secondary * 3;
+        if (score < bestScore) { bestScore = score; best = other; }
+      });
+      if (best) best.querySelector(".issue-tile-link").focus();
+    });
   }
 
   listHost.addEventListener("click", (e) => {
     const toggle = e.target.closest(".read-toggle");
     if (toggle) { e.preventDefault(); handleReadToggle(toggle); return; }
     const add = e.target.closest(".list-add");
-    if (add) {
-      e.preventDefault();
-      const row = add.closest(".issue-row");
-      const item = row ? view.filtered[Number(row.getAttribute("data-idx"))] : null;
-      if (item) addToListDialog([{ series: item.series, i: item.i }]);
+      if (add) {
+        e.preventDefault();
+        const row = add.closest(".issue-row, .issue-tile");
+        const item = row ? view.filtered[Number(row.getAttribute("data-idx"))] : null;
+        if (item) addToListDialog([{ series: item.series, i: item.i }]);
       return;
     }
     const row = e.target.closest(".issue-row");
@@ -2270,10 +2496,10 @@ function renderExplore() {
     </a>`;
   }).join("");
   const guideCards = [
-    { href: "/start", name: "Where to start", meta: "Six entry points, 1961 to now" },
-    { href: "/paths", name: "Reading paths", meta: "Five short guided routes" },
-    { href: "/events", name: "Event guides", meta: `${eventsCount} crossovers and tie-ins` },
-    { href: "/timeline", name: "Timeline by year", meta: "Every cover year, counted" },
+    { href: "/start", name: "Where to start", meta: "Six entry points, 1961 to now", art: "where-to-start" },
+    { href: "/paths", name: "Reading paths", meta: "Five short guided routes", art: "reading-paths" },
+    { href: "/events", name: "Event guides", meta: `${eventsCount} crossovers and tie-ins`, art: "event-guides" },
+    { href: "/timeline", name: "Timeline by year", meta: "Every cover year, counted", art: "timeline-by-year" },
   ];
   const topSeries = MANIFEST.series.slice().sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 6);
   const startPicks = [
@@ -2333,7 +2559,7 @@ function renderExplore() {
       <h2 class="section-title" id="beginH">Where to begin</h2>
       <div class="card-grid card-grid--guides">
         ${guideCards.map((g, i) => `<a class="start-card start-card--guide" href="${g.href}" data-link>
-          <span class="start-card-cover" aria-hidden="true"><span class="guide-cover cv-${(i + 2) % 6}">
+          <span class="start-card-cover" aria-hidden="true"><span class="guide-cover cv-${(i + 2) % 6} guide-cover--art guide-cover--${g.art}">
             <span class="guide-cover-top"><span class="guide-cover-pub">Guide</span></span>
             <span class="guide-cover-name">${esc(g.name)}</span>
             <span class="guide-cover-foot"><span>The Long Box</span><span>&rarr;</span></span>
@@ -2548,8 +2774,9 @@ function renderExplore() {
   let heroTimer = null;
 
   function closeHero() {
-    heroResults.hidden = true;
-    heroResults.innerHTML = "";
+    if (!heroResults.hidden && !heroResults.classList.contains("is-closing")) {
+      animateClose(heroResults, () => { heroResults.hidden = true; heroResults.innerHTML = ""; });
+    }
     heroEntries = [];
     heroActive = 0;
     heroInput.setAttribute("aria-expanded", "false");
@@ -2604,7 +2831,9 @@ function renderExplore() {
       }
     });
     heroResults.innerHTML = html;
+    cancelClose(heroResults);
     heroResults.hidden = false;
+    originFrom(heroResults, heroInput, "50% 0");
     heroInput.setAttribute("aria-expanded", "true");
     markHeroActive();
   }
@@ -2613,7 +2842,9 @@ function renderExplore() {
     const val = heroInput.value;
     if (heroResults.hidden && val.trim().length >= 2) {
       heroResults.innerHTML = `<div class="skeleton-list" aria-hidden="true">${Array.from({ length: 3 }, () => `<div class="sk-row"><span class="sk-block sk-date"></span><span class="sk-block sk-line"></span><span class="sk-block sk-chip"></span></div>`).join("")}</div>`;
+      cancelClose(heroResults);
       heroResults.hidden = false;
+      originFrom(heroResults, heroInput, "50% 0");
       heroInput.setAttribute("aria-expanded", "true");
     }
     heroTimer = setTimeout(() => drawHeroResults(val), 120);
@@ -2802,7 +3033,7 @@ function renderAll(params, deep, token) {
   });
   if (!ALL_CACHE.issues) {
     skeletonListPage("Cover-date order", "The full reading order",
-      `${num(MANIFEST.issueCount)} issues across ${num(MANIFEST.seriesCount)} series. Loading by era...`);
+      `${num(MANIFEST.issueCount)} issues across ${num(MANIFEST.seriesCount)} series. Loading by era...`, { count: PAGE_SIZE });
   }
   return loadAllIssues().then(items => {
     if (token !== routeToken) return;
@@ -2842,13 +3073,18 @@ function renderSeries(name, modalIssue, params, token) {
     crumbs: [{ name: "Series index", path: "/browse" }, { name: meta.name, path: "/series/" + meta.slug }],
     schema: { "@type": "CollectionPage", name: `${meta.name} \u2014 Reading Order`, numberOfItems: meta.count },
   });
-  if (!SERIES_CACHE.has(name)) skeletonListPage(meta.era, name, `Every issue of ${name} in comic reading order, ${meta.first.d} to ${meta.last.d}.`);
+  if (!SERIES_CACHE.has(name)) skeletonListPage(meta.era, name, `Every issue of ${name} in comic reading order, ${meta.first.d} to ${meta.last.d}.`, { grid: true, count: meta.count, seriesHero: true });
   return loadSeriesIssues(name).then(items => {
     if (token !== routeToken) return;
     if (!items.length) { renderNotFound(); return; }
     pageArea.removeAttribute("aria-busy");
     const eraList = [];
     items.forEach(it => { if (!eraList.includes(it.v)) eraList.push(it.v); });
+    const seriesTags = new Map();
+    items.forEach(it => tagList(it.tags).forEach(tag => {
+      const key = tagKey(tag);
+      if (!seriesTags.has(key)) seriesTags.set(key, tag);
+    }));
     const seriesRead = readCountFor(items);
     const seriesPct = items.length ? Math.round((seriesRead / items.length) * 100) : 0;
     const writerCounts = new Map();
@@ -2893,6 +3129,10 @@ function renderSeries(name, modalIssue, params, token) {
           </div>
         </div>
       </header>
+      ${seriesTags.size ? `<section class="section comic-section" aria-labelledby="seriesTagsH">
+        <h2 class="section-title" id="seriesTagsH"><span class="section-num">Tags</span> Tags</h2>
+        <div class="comic-tags">${[...seriesTags.values()].map(tagPillHTML).join("")}</div>
+      </section>` : ""}
       <div id="seriesBrowserHost"></div>
       <section class="section comic-section" id="seriesRelated" aria-labelledby="relatedH" hidden></section>`;
     currentSeriesProgress = { items: items, fillEl: document.getElementById("spFill"), labelEl: document.getElementById("spLabel") };
@@ -2903,10 +3143,75 @@ function renderSeries(name, modalIssue, params, token) {
       params: params,
       showSeries: false,
       baseSeries: name,
+      issueGrid: true,
       returnPath: buildPath("series", { seriesName: name }),
       focusSearch: false,
     });
     renderRelatedBlock(document.getElementById("seriesRelated"), name, items, null);
+  });
+}
+
+// Tag index stores era-file row references, keeping the first request small.
+let tagIndexPromise = null;
+const tagBucketCache = new Map();
+function loadTagIndex() {
+  if (!tagIndexPromise) {
+    tagIndexPromise = fetch("/data/tags-index.json")
+      .then(response => {
+        if (!response.ok) throw new Error(`Could not load tag index (${response.status})`);
+        return response.json();
+      }).catch(err => { tagIndexPromise = null; throw err; });
+  }
+  return tagIndexPromise;
+}
+function loadTagBucket(file) {
+  if (!tagBucketCache.has(file)) {
+    const promise = fetch("/data/" + file)
+      .then(response => {
+        if (!response.ok) throw new Error(`Could not load ${file} (${response.status})`);
+        return response.json();
+      }).then(payload => (payload.issues || []).map(it => ({ ...it, s: it.sum || "" })))
+      .catch(err => { tagBucketCache.delete(file); throw err; });
+    tagBucketCache.set(file, promise);
+  }
+  return tagBucketCache.get(file);
+}
+function renderTag(slug, params, token) {
+  skeletonListPage("Tags", "Tag", "Finding matching issues.", { grid: true, count: 8, showSeries: true });
+  return loadTagIndex().then(index => {
+    if (token !== routeToken) return;
+    const tag = index.tags.find(entry => entry.slug === slug);
+    if (!tag) { renderNotFound("That tag is not in the archive."); return; }
+    skeletonListPage("Tags", `Tag: ${tag.label}`, `${num(tag.issues.length)} issues with this tag.`, { grid: true, count: tag.issues.length, showSeries: true });
+    const needed = [...new Set(tag.issues.map(ref => ref[0]))];
+    return Promise.all(needed.map(bucket => loadTagBucket(index.buckets[bucket])))
+      .then(chunks => {
+        if (token !== routeToken) return;
+        const rows = new Map(needed.map((bucket, i) => [bucket, chunks[i]]));
+        const items = tag.issues.map(([bucket, row]) => rows.get(bucket)[row]);
+        if (items.some(item => !item || !tagList(item.tags).some(value => tagKey(value) === tag.key))) {
+          throw new Error(`Stale tag index for ${tag.label}; rerun node tools/build-tags.mjs`);
+        }
+        items.sort(byCoverDate);
+        rememberIssues(items);
+        const path = "/tag/" + tag.slug;
+        applyBaseSEO({
+          path,
+          title: `Tag: ${tag.label} | The Long Box`,
+          description: `${num(items.length)} comic issues tagged ${tag.label} in The Long Box archive.`,
+          crumbs: [{ name: "Tag: " + tag.label, path }],
+          schema: { "@type": "CollectionPage", name: "Tag: " + tag.label, numberOfItems: items.length },
+        });
+        pageArea.removeAttribute("aria-busy");
+        pageArea.innerHTML = `<header class="page-head">
+          <p class="page-kicker">Tags</p>
+          <h1 class="page-title">Tag: ${esc(tag.label)}</h1>
+          <p class="page-lede">${num(items.length)} issue${items.length === 1 ? "" : "s"} with this tag.</p>
+        </header><div id="tagBrowserHost"></div>`;
+        mountIssueBrowser(document.getElementById("tagBrowserHost"), {
+          items, params, showSeries: true, issueGrid: true, returnPath: path, focusSearch: false,
+        });
+      });
   });
 }
 
@@ -2916,7 +3221,7 @@ function renderComic(seriesName, issue, token) {
   const meta = SERIES_META[seriesName];
   const canonicalPath = "/series/" + meta.slug + "/" + encodeURIComponent(issue);
   modalReturnPath = buildPath("series", { seriesName });
-  if (!SERIES_CACHE.has(seriesName)) skeletonSimplePage(meta.era, `${seriesName} #${issue}`, "Loading this issue.", 6);
+  if (!SERIES_CACHE.has(seriesName)) skeletonSimplePage(meta.era, `${seriesName} #${issue}`, "Loading this issue.", 1, "issue");
   return loadSeriesIssues(seriesName).then(items => {
     if (token !== routeToken) return;
     const idx = items.findIndex(it => String(it.i) === String(issue));
@@ -2984,7 +3289,7 @@ function renderComic(seriesName, issue, token) {
         </section>` : ""}
         ${tags.length ? `<section class="section comic-section" aria-labelledby="tagsH">
           <h2 class="section-title" id="tagsH"><span class="section-num">Tags</span> Tags</h2>
-          <div class="comic-tags">${tags.map(t => `<span class="tag-pill">${esc(t)}</span>`).join("")}</div>
+          <div class="comic-tags">${tags.map(tagPillHTML).join("")}</div>
         </section>` : ""}
         <section class="section comic-section" id="comicRelated" aria-labelledby="relatedH" hidden></section>
       </article>`;
@@ -4088,6 +4393,7 @@ function parseRoute() {
   if (head === "events") return { name: "events", params };
   if (head === "event" && segs[1]) return { name: "event", eventSlug: decodeURIComponent(segs[1]), params };
   if (head === "paths") return { name: "paths", params };
+  if (head === "tag" && segs[1] && segs.length === 2) return { name: "tag", tagSlug: decodeURIComponent(segs[1]), params };
   if (head === "series" && segs[1]) {
     const seriesName = unslug(segs[1]);
     if (!seriesName) return { name: "notfound", params };
@@ -4101,6 +4407,7 @@ function buildPath(name, opts) {
   opts = opts || {};
   if (name === "explore") return "/";
   if (name === "browse") return "/browse";
+  if (name === "tag") return "/tag/" + tagSlug(opts.tag || "");
   if (name === "all") return "/all";
   if (name === "about") return "/about";
   if (name === "start") return "/start";
@@ -4192,11 +4499,12 @@ function route() {
   else if (r.name === "event") renderEvent(r.eventSlug, token).catch(fail);
   else if (r.name === "paths") renderPaths(token).catch(fail);
   else if (r.name === "series") renderSeries(r.seriesName, null, r.params, token).catch(fail);
+  else if (r.name === "tag") renderTag(r.tagSlug, r.params, token).catch(fail);
   else if (r.name === "comic") renderComic(r.seriesName, r.issue, token).catch(fail);
   else renderNotFound();
   };
   // Pages with series cards or Read on Marvel links wait for covers.json (one fetch).
-  if (r.name === "explore" || r.name === "browse" || r.name === "all" || r.name === "series" || r.name === "comic") {
+  if (r.name === "explore" || r.name === "browse" || r.name === "all" || r.name === "series" || r.name === "comic" || r.name === "tag") {
     loadCovers().then(dispatch);
   } else {
     dispatch();
@@ -4211,6 +4519,10 @@ function initEvents() {
     const img = e.target;
     if (!img || img.tagName !== "IMG") return;
     if (img.classList.contains("type-cover-img")) {
+      if (img.dataset.fallbackPending) {
+        delete img.dataset.fallbackPending;
+        return;
+      }
       const host = img.closest(".has-real-cover");
       img.remove();
       if (host) host.classList.remove("has-real-cover");
