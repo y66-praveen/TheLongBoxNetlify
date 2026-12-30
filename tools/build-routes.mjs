@@ -4,8 +4,8 @@
 // What it does (no dependencies, reads the data files, never changes them):
 //   1. Writes /meta.js — a tiny derived summary (issue counts per year and
 //      decade) so the home page needs no era file on first load.
-//   2. Writes /sitemap.xml from the manifest and the same creator/event slug
-//      logic the app uses. Every URL is checked before it is written.
+//   2. Checks every route URL for the sitemap. sitemap.xml and the child
+//      sitemap files are kept in the repo root and copied to /dist unchanged.
 //   3. With --dist: copies the static site into /dist and writes a small HTML
 //      shell per indexable route with its own title, description, canonical,
 //      Open Graph and JSON-LD. Link preview bots see the right head without
@@ -317,7 +317,8 @@ const eventRoutes = events.map(eventRoute);
 const allRoutes = [...core, ...seriesRoutes, ...creatorRoutes, ...eventRoutes];
 
 // ---------------------------------------------------------------------------
-// Sitemap. Every URL is checked against the route list before writing.
+// Sitemap check. Every route URL is validated; sitemap files are not written
+// here. The sitemap index and its child sitemaps live in the repo root.
 // ---------------------------------------------------------------------------
 function buildSitemap() {
   const seen = new Set();
@@ -331,8 +332,7 @@ function buildSitemap() {
   }
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${rows.join("\n")}\n</urlset>\n`;
 }
-const sitemap = buildSitemap();
-fs.writeFileSync(path.join(ROOT, "sitemap.xml"), sitemap);
+buildSitemap();
 
 // Old creator URLs keep working with a 301 to the new slug. Deep issue and
 // shared-list links have no static shell, so they are rewritten to the app
