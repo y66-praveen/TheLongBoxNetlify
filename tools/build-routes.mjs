@@ -121,7 +121,14 @@ function buildCreators() {
       slug = slug + "-" + n;
     }
     used.add(slug);
-    return { name, slug, oldSlug: oldSlugs.get(name), count: byName.get(name).length };
+    let firstYear = null;
+    let lastYear = null;
+    for (const it of byName.get(name)) {
+      if (!it.y) continue;
+      if (firstYear === null || it.y < firstYear) firstYear = it.y;
+      if (lastYear === null || it.y > lastYear) lastYear = it.y;
+    }
+    return { name, slug, oldSlug: oldSlugs.get(name), count: byName.get(name).length, firstYear, lastYear };
   });
   return list;
 }
@@ -245,6 +252,10 @@ for (let d = 1960; d <= 2020; d += 10) {
   for (let y = d; y <= d + 9; y++) count += yearCounts[y] || 0;
   if (count) decades.push({ label: d + "s", count });
 }
+const timelineYearList = Object.keys(yearCounts).map(Number).sort((a, b) => a - b);
+const timelineCount = timelineYearList.length;
+const timelineFirst = timelineYearList[0];
+const timelineLast = timelineYearList[timelineYearList.length - 1];
 const meta = {
   generated: manifest.generated,
   issueCount: manifest.issueCount,
@@ -263,40 +274,58 @@ fs.writeFileSync(path.join(ROOT, "meta.js"), metaJs);
 // ---------------------------------------------------------------------------
 const descHome = `The Long Box is a free comic reading guide and comic database. Follow the Marvel reading order from Fantastic Four #1 in 1961, browse ${manifest.issueCount.toLocaleString("en-US")} comic book issues by year, creator or character, and find where to start with comics. DC comics and more Marvel universes are coming.`;
 
+// Shared text helpers (must match seo.js and script.js).
+function seriesTitle(name, firstYear, lastYear) {
+  const years = firstYear ? (lastYear && lastYear !== firstYear ? `${firstYear}-${lastYear}` : `${firstYear}`) : "";
+  return `${name} comics list${years ? ` (${years})` : ""} | The Long Box`;
+}
+function seriesFactLine(name, count, firstYear, lastYear) {
+  const n = `${count} issue${count === 1 ? "" : "s"}`;
+  if (firstYear && lastYear) return firstYear === lastYear ? `${name} has ${n} from ${firstYear}.` : `${name} has ${n} from ${firstYear} to ${lastYear}.`;
+  return `${name} has ${n}.`;
+}
+function creatorFactLine(name, count, firstYear, lastYear) {
+  const n = `${count} Marvel comic${count === 1 ? "" : "s"}`;
+  let when = "";
+  if (firstYear && lastYear) when = firstYear === lastYear ? ` in ${firstYear}` : ` between ${firstYear} and ${lastYear}`;
+  return `${name} wrote ${n}${when}.`;
+}
+
 function coreRoutes() {
   return [
     { path: "/", title: "The Long Box — Comic Reading Guide & Comic Database", description: descHome, priority: "1.0", freq: "weekly" },
     { path: "/browse", title: "All Series — Comic Database & Reading Guide | The Long Box", description: `Browse every series in The Long Box comic database: ${manifest.seriesCount.toLocaleString("en-US")} titles and ${manifest.issueCount.toLocaleString("en-US")} comic book issues, ${manifest.firstDate} to ${manifest.lastDate}. A comic reading guide with the Marvel reading order at its core.`, priority: "0.9", freq: "weekly" },
     { path: "/all", title: "Full Reading Order — Comic Reading Guide | The Long Box", description: `All ${manifest.issueCount.toLocaleString("en-US")} Marvel Earth-616 issues in comic reading order, month by month from Fantastic Four #1 (1961) to ${manifest.lastDate}. Filter comic book issues by era, year, creator or importance.`, priority: "0.9", freq: "weekly" },
-    { path: "/start", title: "Where to Start with Comics — New to Comics? | The Long Box", description: "New to comics? Six guided entry points into the Marvel reading order: the 1961 beginning, 1975, the big events, a modern number one, a short run and the newest issues. A comic reading guide for new readers.", priority: "0.8", freq: "monthly" },
-    { path: "/timeline", title: "Comic Timeline by Year — 1961 to 2026 | The Long Box", description: "Every cover year in the comic database, with its issue count and biggest series. Pick a year to open it in the Marvel reading order, or browse comic book issues by year.", priority: "0.7", freq: "monthly" },
+    { path: "/start", title: "Where to start with comics — Marvel reading order | The Long Box", description: "Where to start with the Marvel reading order: six guided entry points into the archive, from the 1961 beginning and 1975 to the big events, a modern number one, a short run and the newest issues. A comic reading guide for new readers.", priority: "0.8", freq: "monthly" },
+    { path: "/timeline", title: "Marvel comics timeline | The Long Box", description: `The Marvel comics timeline covers ${timelineCount} years of comics, ${timelineFirst} to ${timelineLast}. Every cover year with its issue count and biggest series; pick a year to open it in the Marvel reading order.`, priority: "0.7", freq: "monthly" },
     { path: "/creators", title: "Comic Writers — Browse by Creator | The Long Box", description: `All ${creators.length.toLocaleString("en-US")} writers credited in The Long Box comic database, with issue counts and a page for each creator. Browse comic book issues by creator and follow their Marvel reading order.`, priority: "0.6", freq: "monthly" },
     { path: "/events", title: "Event Guides — Marvel Crossover Reading Orders | The Long Box", description: `Reading guides for ${events.length} Marvel crossover events, built from the issue tags: main event series and tie-ins in cover-date order. Part of The Long Box comic reading guide.`, priority: "0.6", freq: "monthly" },
-    { path: "/paths", title: "Reading Paths — Guided Comic Reading Orders | The Long Box", description: "Five short guided comic reading paths through the Marvel archive, from the 1961 starter path to the biggest events. Add a whole path to a shareable list.", priority: "0.6", freq: "monthly" },
+    { path: "/paths", title: "Reading paths — Marvel comic reading order | The Long Box", description: "Reading paths through the Marvel reading order: five short guided routes through the archive, from the 1961 starter path to the biggest events. Add a whole path to a shareable list.", priority: "0.6", freq: "monthly" },
     { path: "/stats", title: "Archive Statistics — The Long Box Comic Database", description: `Issue counts, cover-date span, issues per decade and year, top writers and top series in The Long Box comic database of ${manifest.issueCount.toLocaleString("en-US")} Marvel issues.`, priority: "0.5", freq: "monthly" },
     { path: "/about", title: "About The Long Box — Comic Reading Guide & Database", description: "What The Long Box is: a fan-made comic reading guide and comic database. How the importance tiers, event tags and eras work, and what is coming next: DC comics and more Marvel universes.", priority: "0.5", freq: "monthly" },
   ];
 }
 
 function seriesRoute(s) {
-  const dateRange = `${s.first.y} to ${s.last.y}`;
+  const fact = seriesFactLine(s.name, s.count, s.first.y, s.last.y);
   return {
     path: "/series/" + s.slug,
-    title: `${s.name} Reading Order (${s.first.y}–${s.last.y}) | The Long Box`,
-    description: `Every issue of ${s.name} in publication order: ${s.count} issue${s.count === 1 ? "" : "s"}, ${dateRange}. Part of The Long Box comic reading guide and Marvel reading order.`,
+    title: seriesTitle(s.name, s.first.y, s.last.y),
+    description: `${fact} Every issue of ${s.name} in comic reading order. Part of The Long Box comic reading guide and Marvel reading order.`,
     priority: "0.7", freq: "monthly",
     crumbs: [{ name: "Series index", path: "/browse" }, { name: s.name, path: "/series/" + s.slug }],
-    schema: { "@type": "CollectionPage", name: `${s.name} — Reading Order`, numberOfItems: s.count },
+    schema: { "@type": "CollectionPage", name: `${s.name} comics list`, numberOfItems: s.count },
   };
 }
 function creatorRoute(c) {
+  const fact = creatorFactLine(c.name, c.count, c.firstYear, c.lastYear);
   return {
     path: "/creator/" + c.slug,
-    title: `${c.name} — Comics Credited to ${c.name} | The Long Box`,
-    description: `${c.name} is credited on ${c.count} issue${c.count === 1 ? "" : "s"} in The Long Box comic database and Marvel reading order. See every issue, grouped by series.`,
+    title: `${c.name} comics list | The Long Box`,
+    description: `${fact} See every issue credited to ${c.name}, grouped by series, in The Long Box comic database and Marvel reading order.`,
     priority: "0.4", freq: "monthly",
     crumbs: [{ name: "Writers", path: "/creators" }, { name: c.name, path: "/creator/" + c.slug }],
-    schema: { "@type": "CollectionPage", name: `${c.name} — Credited Issues`, numberOfItems: c.count },
+    schema: { "@type": "Person", name: c.name },
   };
 }
 function eventRoute(e) {
@@ -383,11 +412,15 @@ function headExtras(route) {
     tags.push(`<script type="application/ld+json" id="jsonld-breadcrumb">${JSON.stringify(breadcrumb).replace(/</g, "\\u003c")}</script>`);
   }
   if (route.schema) {
-    const page = {
-      "@context": "https://schema.org", ...route.schema,
-      description: route.description, url, inLanguage: "en-US",
-      isPartOf: { "@type": "WebSite", name: "The Long Box", url: ORIGIN + "/" },
-    };
+    const page = { "@context": "https://schema.org", ...route.schema };
+    if (route.schema["@type"] === "Person") {
+      page.url = url;
+    } else {
+      page.description = route.description;
+      page.url = url;
+      page.inLanguage = "en-US";
+      page.isPartOf = { "@type": "WebSite", name: "The Long Box", url: ORIGIN + "/" };
+    }
     tags.push(`<script type="application/ld+json" id="jsonld-page">${JSON.stringify(page).replace(/</g, "\\u003c")}</script>`);
   }
   return tags.join("\n");

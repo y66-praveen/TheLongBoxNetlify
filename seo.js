@@ -101,14 +101,17 @@ const LongBoxSEO = (function () {
     else removeJsonLd("jsonld-breadcrumb");
 
     if (meta.schema) {
-      upsertJsonLd("jsonld-page", {
-        "@context": "https://schema.org",
-        ...meta.schema,
-        description,
-        url: canonical,
-        inLanguage: "en-US",
-        isPartOf: { "@type": "WebSite", name: SITE_NAME, url: ORIGIN + "/" },
-      });
+      const page = { "@context": "https://schema.org", ...meta.schema };
+      if (meta.schema["@type"] === "Person") {
+        // Person keeps only its real fields: name and url.
+        page.url = canonical;
+      } else {
+        page.description = description;
+        page.url = canonical;
+        page.inLanguage = "en-US";
+        page.isPartOf = { "@type": "WebSite", name: SITE_NAME, url: ORIGIN + "/" };
+      }
+      upsertJsonLd("jsonld-page", page);
     } else {
       removeJsonLd("jsonld-page");
     }
@@ -121,23 +124,55 @@ const LongBoxSEO = (function () {
     removeJsonLd("jsonld-article");
   }
 
-  function issueArticle(item, enr, path) {
-    const article = {
-      "@context": "https://schema.org",
-      "@type": "Article",
-      headline: `${item.series} #${item.i}`,
-      mainEntityOfPage: absolute(path),
-      publisher: { "@type": "Organization", name: SITE_NAME },
-      inLanguage: "en-US",
-      image: ORIGIN + DEFAULT_IMAGE,
-    };
-    const summary = (enr && enr.s) || item.s || "";
-    const writer = (enr && enr.w) || item.w || "";
-    if (summary) article.description = summary;
-    if (writer) article.author = { "@type": "Person", name: writer };
-    if (item.y) article.datePublished = item.m ? `${item.y}-${String(item.m).padStart(2, "0")}` : String(item.y);
-    return article;
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+  // Shared title and sentence text. tools/build-routes.mjs repeats the series
+  // and creator text so the static shells carry the same wording.
+  function issueTitle(item) {
+    const year = item.y ? ` (${item.y})` : "";
+    return `${item.series} #${item.i}${year} | ${SITE_NAME}`;
   }
 
-  return { ORIGIN, SITE_NAME, apply, clearArticle, issueArticle };
+  function issueDateLine(item) {
+    if (!item || !item.y) return "";
+    const month = item.m && MONTHS[item.m - 1] ? MONTHS[item.m - 1] + " " : "";
+    return `${item.series} #${item.i} was published in ${month}${item.y}.`;
+  }
+
+  function issueSchema(item, seriesSlug) {
+    const schema = { "@type": "ComicIssue" };
+    if (item.series && item.i != null && item.i !== "") {
+      schema.name = `${item.series} #${item.i}`;
+      schema.issueNumber = String(item.i);
+    }
+    if (item.y) schema.datePublished = item.m ? `${item.y}-${String(item.m).padStart(2, "0")}` : String(item.y);
+    if (seriesSlug && item.series) {
+      schema.partOfSeries = { "@type": "Series", name: item.series, url: absolute("/series/" + seriesSlug) };
+    }
+    return schema;
+  }
+
+  function seriesTitle(name, firstYear, lastYear) {
+    const years = firstYear ? (lastYear && lastYear !== firstYear ? `${firstYear}-${lastYear}` : `${firstYear}`) : "";
+    return `${name} comics list${years ? ` (${years})` : ""} | ${SITE_NAME}`;
+  }
+
+  function seriesFactLine(name, count, firstYear, lastYear) {
+    const n = `${count} issue${count === 1 ? "" : "s"}`;
+    if (firstYear && lastYear) return firstYear === lastYear ? `${name} has ${n} from ${firstYear}.` : `${name} has ${n} from ${firstYear} to ${lastYear}.`;
+    return `${name} has ${n}.`;
+  }
+
+  function creatorTitle(name) {
+    return `${name} comics list | ${SITE_NAME}`;
+  }
+
+  function creatorFactLine(name, count, firstYear, lastYear) {
+    const n = `${count} Marvel comic${count === 1 ? "" : "s"}`;
+    let when = "";
+    if (firstYear && lastYear) when = firstYear === lastYear ? ` in ${firstYear}` : ` between ${firstYear} and ${lastYear}`;
+    return `${name} wrote ${n}${when}.`;
+  }
+
+  return { ORIGIN, SITE_NAME, apply, clearArticle, issueTitle, issueDateLine, issueSchema, seriesTitle, seriesFactLine, creatorTitle, creatorFactLine };
 })();
